@@ -1,0 +1,98 @@
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const html = require('node:fs').readFileSync(0, 'utf8');
+const script = html.split('<script>')[1].split('</script>')[0];
+assert.match(html, /<table class="boot-method"><caption>Boot method and detection evidence<\/caption>/);
+assert.match(html, /<th scope="row">Boot validation<\/th>/);
+assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
+assert.equal((html.match(/<th scope="row">Evidence<\/th>/g) || []).length, 1);
+assert.match(html, /detection cue/);
+assert.match(html, /<details class=evidence><summary>Raw evidence<\/summary><pre>&lt;script&gt;bad&lt;\/script&gt;<\/pre><\/details>/);
+assert(!html.includes('Imported ISOs'));
+function setup(hash) {
+    const elements = {};
+    function element(id) {
+        return {id, textContent: '', dataset: {}, attrs: {}, files: [],
+            classList: {active: false, toggle(name, value) {this[name] = value;}},
+            setAttribute(k, v) {this.attrs[k] = v;}, removeAttribute(k) {delete this.attrs[k];}};
+    }
+    for (const m of html.matchAll(/\bid=([\w-]+)/g)) elements[m[1]] = element(m[1]);
+    const pages = [...html.matchAll(/<section id=(\w+) class="page/g)].map(m => elements[m[1]]);
+    const buttons = [...html.matchAll(/<button data-page=(\w+)/g)].map(m => Object.assign(element(''), {dataset: {page: m[1]}}));
+    const logs = [element(''), element('')], listeners = {}, timers = new Map();
+    let timer = 0, reloads = 0, response = {ok: true, json: async () => ({tasks: {}, server: {service: 'active', isos: 2, library_size: 3 * 1024 ** 3, profiles: 1, uptime: 7200, logs: 'ok'}})};
+    const entries = [hash]; let index = 0;
+    const location = {get hash() {return entries[index];}, set hash(v) {entries.splice(++index); entries[index] = '#' + v.replace(/^#/, '');}, reload() {reloads++;}};
+    const history = {replaceState(a, b, v) {entries[index] = v;}, back() {if(index) index--; listeners.hashchange();}, forward() {if(index < entries.length - 1) index++; listeners.hashchange();}};
+    const context = vm.createContext({document: {getElementById: id => elements[id], querySelectorAll: s => s === '.page' ? pages : s === 'nav button' ? buttons : s === '.activityLog' ? logs : []}, location, history,
+        window: {addEventListener: (n, f) => listeners[n] = f}, AbortSignal, confirm: () => true, prompt: () => null,
+        status: '', upload: elements.upload,
+        fetch: async () => {if(response instanceof Error) throw response; return response;},
+        setTimeout: (f, delay) => {timers.set(++timer, {f, delay}); return timer;}, clearTimeout: id => timers.delete(id),
+        XMLHttpRequest: function() {context.xhr = this; this.upload = {}; this.open = () => {}; this.send = () => {};}});
+    context.librarySize = elements.librarySize;
+    vm.runInContext(script, context);
+    return {context, elements, pages, buttons, history, location, timers, response(v) {response = v;}, get reloads() {return reloads;}};
+}
+const flush = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+    for (const page of ['status', 'library', 'upload', 'users', 'account']) {
+        const app = setup('#' + page); await flush();
+        assert.deepEqual(app.pages.filter(p => p.classList.active).map(p => p.id), [page]);
+        assert.equal(app.buttons.find(b => b.classList.active).dataset.page, page);
+        assert.equal(app.buttons.find(b => b.classList.active).attrs['aria-current'], 'page');
+    }
+    for (const hash of ['', '#missing', '#__proto__', '#%broken']) {
+        const app = setup(hash); await flush(); assert.equal(app.location.hash, '#status'); assert(app.elements.status.classList.active);
+    }
+    const app = setup('#library'); await flush();
+    app.context.showPage('upload');
+    app.history.back(); assert(app.elements.library.classList.active);
+    app.history.forward(); assert(app.elements.upload.classList.active);
+    assert(setup(app.location.hash).elements.upload.classList.active);
+    assert.equal(app.buttons[0].dataset.page, 'status');
+    assert(html.includes(">Status</button>"));
+    assert(html.includes(">Users</button>"));
+    assert(html.includes('id=userRows'));
+    assert(html.includes('id=accountName'));
+    assert(html.includes('id=currentPassword'));
+    assert(html.includes('id=ownNewPassword'));
+    assert(html.includes("data-page=account"));
+    assert(html.includes("/api/account/password"));
+    assert(html.includes('id=newRole'));
+    assert(html.includes('Read-only user'));
+    assert(html.includes('id=playButton'));
+    assert(html.includes('id=librarySize'));
+    assert.match(html, /librarySize\.textContent=.*GiB/);
+    assert.equal(app.elements.librarySize.textContent, '3.00 GiB');
+    app.response({ok: true, json: async () => ({tasks: {}, server: {service: 'active', isos: 0, library_size: -1, profiles: 0, uptime: 0}})});
+    await app.context.pollStatus(); assert.equal(app.elements.librarySize.textContent, '–');
+    assert(html.includes('aria-label="Restart service"'));
+    assert(html.includes('aria-label="Stop service"'));
+    assert(html.includes('class=service-actions'));
+    const usersPage = setup('#users'); await flush();
+    assert(usersPage.elements.users.classList.active);
+    assert(html.indexOf('id=message') < html.indexOf('<section'));
+    assert.equal(app.context.status, '');
+    app.response(new Error('offline')); await app.context.pollStatus();
+    assert.equal(app.elements.serviceState.textContent, 'Unavailable');
+    assert.match(app.elements.serverLog.textContent, /offline/); assert.equal(app.timers.size, 1);
+    await app.context.run('scan', 'test.iso'); assert.match(app.elements.message.textContent, /offline/);
+    await app.context.service('restart'); assert.match(app.elements.message.textContent, /offline/);
+    app.response({ok: false, status: 503, text: async () => 'Service unavailable'});
+    await app.context.pollStatus(); assert.match(app.elements.serverLog.textContent, /503/);
+    app.response({ok: true, json: async () => {throw new Error('Bad JSON');}});
+    await app.context.pollStatus(); assert.match(app.elements.serverLog.textContent, /Bad JSON/);
+    app.context.uploadIso(); assert.equal(app.elements.message.textContent, 'Choose an ISO');
+    app.elements.file.files = [{name: 'test.iso'}]; app.context.uploadIso(); assert(app.elements.uploadButton.disabled);
+    app.response({ok: true, json: async () => ({tasks: {iso: {state: 'working'}}, server: {service: 'active', uptime: 0}})});
+    await app.context.pollStatus();
+    app.response({ok: true, json: async () => ({tasks: {}, server: {service: 'active', uptime: 0}})});
+    await app.context.pollStatus(); assert.equal(app.reloads, 0);
+    app.context.xhr.onerror(); assert.equal(app.elements.uploadButton.disabled, false);
+    await app.context.pollStatus(); assert.equal(app.reloads, 1); assert.equal(app.location.hash, '#upload');
+    app.context.uploadIso(); app.context.xhr.status = 201; app.context.xhr.responseText = '{}'; app.context.xhr.onload();
+    assert.equal(app.reloads, 2); assert.equal(app.location.hash, '#upload');
+    assert.equal(app.timers.size, 1);
+    console.log('Rendered navigation, history, errors, polling and upload checks passed');
+})().catch(error => {console.error(error); process.exitCode = 1;});

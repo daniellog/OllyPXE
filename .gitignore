@@ -1,0 +1,6 @@
+__pycache__/
+backups/
+*.env
+users.sqlite3
+users.sqlite3-shm
+users.sqlite3-wal

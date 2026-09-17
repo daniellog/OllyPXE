@@ -1,0 +1,82 @@
+# OllyPXE stack.
+#
+#   pxe   - the HTTP manager / iPXE menu server     (external :16001)
+#   tftp  - dnsmasq serving undionly.kpxe, ipxe.efi (external :69/udp, host net)
+#   smb   - smbd sharing extracted Windows media    (external :139, :445)
+#
+# All three run from the same image. Persistent state lives on the host so a
+# container can be recreated without losing profiles, extracted media or ISOs.
+#
+#   docker compose up -d --build
+#
+services:
+  pxe:
+    image: olly-pxe:latest
+    build: .
+    container_name: olly-pxe
+    restart: unless-stopped
+    env_file: .env
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OLLY_PXE_ROOT: /var/lib/olly-pxe
+      OLLY_PXE_ISO_DIR: /mnt/isos
+      OLLY_PXE_DOCKER_LOG_DIR: /docker-logs
+    ports:
+      - "${OLLY_PXE_PORT:-16001}:16001"
+    volumes:
+      - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
+      - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos"
+      # Read our own container log (read-only) so the UI can show it without
+      # exposing the Docker socket.
+      - "${OLLY_DOCKER_LOG_DIR:-/var/lib/docker/containers}:/docker-logs:ro"
+    # The docker.sh host defaults to the journald driver; use json-file here so
+    # the log file above exists and can be tailed from inside the container.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:16001/healthz',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks: [pxe]
+
+  tftp:
+    image: olly-pxe:latest
+    container_name: olly-pxe-tftp
+    restart: unless-stopped
+    # Host networking so dnsmasq binds the LXC's own eth0 / UDP 69, exactly as
+    # the old systemd unit did. OPNsense stays the only DHCP server; this is
+    # TFTP only (port=0 in dnsmasq-pxe.conf).
+    network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    command: ["dnsmasq", "--keep-in-foreground", "--log-facility=-", "--conf-file=/app/dnsmasq-pxe.conf"]
+    volumes:
+      - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
+    depends_on: [pxe]
+
+  smb:
+    image: olly-pxe:latest
+    container_name: olly-pxe-smb
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - sh
+      - -c
+      - mkdir -p /run/samba /var/log/samba /var/lib/samba/private /var/cache/samba &&
+        exec smbd --foreground --no-process-group --configfile=/app/smb-pxe.conf
+    ports:
+      - "139:139"
+      - "445:445"
+    volumes:
+      - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
+    networks: [pxe]
+
+networks:
+  pxe:
+    driver: bridge

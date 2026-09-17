@@ -1,0 +1,121 @@
+import subprocess
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+from urllib.request import urlopen
+
+import olly_pxe as pxe
+
+
+class BootTests(unittest.TestCase):
+    def test_pbs_native_and_legacy_profiles(self):
+        for kind in ('pbs-native', 'pbs-iscsi', 'pve-native'):
+            script = pxe.boot_script(dict(kind=kind, slug='pbs', filename='pbs.iso'))
+            self.assertIn('initrd=initrd.magic', script)
+            self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/isos/pbs.iso /proxmox.iso || goto failed', script)
+            self.assertNotIn('iscsi:', script)
+            self.assertLess(script.index('/bootfiles/pbs/initrd'), script.index('/isos/pbs.iso'))
+
+    def test_live_route_validation(self):
+        import tempfile
+        from pathlib import Path
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'cz').mkdir()
+            (root/'cz'/'filesystem.squashfs').write_bytes(b'payload')
+            profile = dict(slug='cz', kind='clonezilla-live', enabled=True)
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'BOOT', root), patch.object(pxe, 'profiles', return_value=[profile]):
+                thread.start()
+                try:
+                    base = f'http://127.0.0.1:{server.server_port}/live/'
+                    self.assertEqual(urlopen(base+'cz/filesystem.squashfs').read(), b'payload')
+                    for path in ('cz/initrd', '../filesystem.squashfs', 'missing/filesystem.squashfs', 'cz/../filesystem.squashfs'):
+                        with self.assertRaises(HTTPError): urlopen(base+path)
+                    profile['enabled'] = False
+                    with self.assertRaises(HTTPError): urlopen(base+'cz/filesystem.squashfs')
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
+
+    def test_library_manages_imports(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            isos = Path(directory)
+            (isos/'x.iso').write_bytes(b'x')
+            (isos/'y.iso').write_bytes(b'y')
+            imported = dict(kind='generic-iso', slug='x', filename='x.iso', title='x', enabled=True)
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'profiles', return_value=[imported]), patch.object(pxe, 'iso_names', return_value=['x.iso', 'y.iso']), patch.object(pxe, 'metadata', return_value={}), patch.object(pxe, 'kick_scan'), patch.object(pxe.App, 'auth', return_value=True):
+                thread.start()
+                try:
+                    page = urlopen(f'http://127.0.0.1:{server.server_port}/').read().decode()
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
+        self.assertNotIn('Imported ISOs', page)
+        self.assertIn("run('import',&quot;x.iso&quot;)\" disabled>Import", page)
+        self.assertIn("run('unimport',&quot;x.iso&quot;)\" >Un-import", page)
+        self.assertIn("run('import',&quot;y.iso&quot;)\" >Import", page)
+        self.assertIn("run('unimport',&quot;y.iso&quot;)\" disabled>Un-import", page)
+
+    def test_security_headers_sent(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            response = urlopen(f'http://127.0.0.1:{server.server_port}/healthz')
+            self.assertEqual(response.headers.get('X-Content-Type-Options'), 'nosniff')
+            self.assertEqual(response.headers.get('X-Frame-Options'), 'DENY')
+            self.assertIn("frame-ancestors 'none'", response.headers.get('Content-Security-Policy', ''))
+        finally:
+            server.shutdown(); thread.join(); server.server_close()
+
+    def test_menu_timeout_and_rendered_javascript(self):
+        profile = dict(kind='pbs-native', slug='pbs', filename='pbs.iso', title='PBS', enabled=True)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        with patch.object(pxe, 'profiles', return_value=[profile]), patch.object(pxe, 'iso_names', return_value=[]), patch.object(pxe.App, 'auth', return_value=True):
+            thread.start()
+            try:
+                base = f'http://127.0.0.1:{server.server_port}'
+                menu = urlopen(base + '/boot.ipxe').read().decode()
+                self.assertIn('choose --default local --timeout 5000 selected', menu)
+                self.assertIn('item iso-pbs PBS', menu)
+                self.assertIn(f'chain http://{pxe.HOST}:{pxe.PORT}/boot/pbs.ipxe || goto menu', menu)
+                self.assertIn('iseq ${platform} efi && goto local-efi ||', menu)
+                self.assertIn('sanboot --no-describe --drive 0x80 || goto local-failed', menu)
+                self.assertIn(':local-efi\nsanboot --no-describe --drive 0 || goto local-failed', menu)
+                self.assertNotIn('|| exit', menu)
+                self.assertIn('network-first boot order may loop', menu)
+                for line in menu.splitlines():
+                    if line.startswith(('colour ', 'cpair ')):
+                        self.assertTrue(line.endswith(' ||'))
+                with patch.object(pxe, 'profiles', return_value=[]):
+                    empty = urlopen(base + '/boot.ipxe').read().decode()
+                self.assertIn('choose --default local --timeout 5000 selected', empty)
+                self.assertIn('No enabled ISO installers', empty)
+                with patch.object(pxe, 'profiles', return_value=[dict(profile, enabled=False)]):
+                    disabled = urlopen(base + '/boot.ipxe').read().decode()
+                self.assertNotIn('item iso-pbs', disabled)
+                page = urlopen(base + '/').read().decode()
+                with patch.object(pxe, 'metadata', return_value={'pbs.iso': dict(adapter='pbs-native', injection_state='required', evidence=['<script>bad</script>'])}):
+                    cell = pxe.boot_cell('pbs.iso', profile)
+                self.assertIn('<table class="boot-method">', cell)
+                self.assertIn('<th scope="row">Evidence</th>', cell)
+                self.assertNotIn('<script>bad</script>', cell)
+                page = page.replace('<section', cell + '<section', 1)
+                script = page.split('<script>', 1)[1].split('</script>', 1)[0]
+                subprocess.run(['node', '--check'], input=script, text=True, check=True)
+                subprocess.run(['node', 'test_navigation.js'], input=page, text=True, check=True)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+
+if __name__ == '__main__':
+    unittest.main()

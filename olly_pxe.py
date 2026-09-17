@@ -1,0 +1,1442 @@
+#!/usr/bin/env python3
+"""HTTP boot server and ISO catalogue for OllyPXE."""
+import base64
+from contextlib import contextmanager
+import hashlib
+import hmac
+import html
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import logging
+import subprocess
+import threading
+import selectors
+import time
+import tempfile
+import stat
+import struct
+import urllib.error
+import urllib.request
+
+SCAN_VERSION = 5
+SCAN_LOCK = threading.Lock()
+INSPECT_BYTES = 512 * 1024 * 1024
+WIM_MAGIC = b'MSWIM\0\0\0'
+WIM_XML_CAP = 768 * 1024 * 1024
+WIM_XML_MAX = 4 * 1024 * 1024
+ARCH_NAMES = {'9': 'amd64', '0': 'x86', '5': 'arm', '12': 'arm64', '6': 'ia64'}
+
+
+def bounded_run(args, limit, timeout=30, prefix=False):
+    with subprocess.Popen(['prlimit', '--as=805306368', '--cpu=30', '--', *args],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        output = bytearray()
+        deadline = time.monotonic() + timeout
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            try:
+                while True:
+                    if time.monotonic() >= deadline:
+                        raise ValueError('Inspection time limit')
+                    if not selector.select(min(0.2, max(0, deadline - time.monotonic()))):
+                        continue
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    if len(output) + len(chunk) > limit:
+                        if prefix:
+                            output.extend(chunk[:limit-len(output)])
+                            proc.kill(); proc.wait()
+                            return bytes(output)
+                        raise ValueError('Inspection output size limit')
+                    output.extend(chunk)
+                if proc.wait(timeout=max(0.01, deadline - time.monotonic())):
+                    raise ValueError('Inspection tool failed or resource limit')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+        return bytes(output)
+
+
+def safe_member(name):
+    return bool(name) and not name.startswith(('/', '-')) and '\\' not in name and all(p not in ('', '..') for p in name.split('/')) and '\x00' not in name
+
+
+def initrd_scripts(data):
+    scripts, count, total, layers = {}, 0, 0, 0
+    deadline = time.monotonic() + 45
+    while data:
+        if time.monotonic() > deadline:
+            raise ValueError('Initrd time limit')
+        data = data.lstrip(b'\0')
+        if not data:
+            break
+        if not data.startswith((b'070701', b'070702')):
+            formats = ((b'\x1f\x8b', 'gzip'), (b'\xfd7zXZ\x00', 'xz'), (b'BZh', 'bzip2'), (b'\x28\xb5\x2f\xfd', 'zstd'))
+            fmt = next((f for magic, f in formats if data.startswith(magic)), None)
+            layers += 1
+            if not fmt or layers > 4:
+                raise ValueError('Unsupported initrd compression or nesting')
+            with tempfile.NamedTemporaryFile() as tmp:
+                tmp.write(data); tmp.flush()
+                data = bounded_run(['7z', 'x', '-so', '-t'+fmt, tmp.name], INSPECT_BYTES - total, min(30, max(0.01, deadline-time.monotonic())), prefix=True)
+            total += len(data)
+            continue
+        pos = 0
+        while data[pos:pos+6] in (b'070701', b'070702'):
+            count += 1
+            if count > 20000 or time.monotonic() > deadline:
+                raise ValueError('Initrd member/time limit')
+            header = data[pos:pos+110]
+            if len(header) != 110:
+                raise ValueError('Truncated cpio header')
+            fields = [int(header[i:i+8], 16) for i in range(6, 110, 8)]
+            mode, nlink, size, namesize = fields[1], fields[4], fields[6], fields[11]
+            if not 1 <= namesize <= 4096:
+                raise ValueError('Invalid cpio name size')
+            start = pos + 110
+            rawname = data[start:start+namesize]
+            if len(rawname) != namesize or not rawname.endswith(b'\0'):
+                raise ValueError('Invalid cpio name')
+            name = rawname[:-1].decode('utf-8', 'strict')
+            start = (start + namesize + 3) & ~3
+            end = start + size
+            if end > len(data):
+                if total >= INSPECT_BYTES:
+                    return scripts
+                raise ValueError('Truncated cpio member')
+            pos = (end + 3) & ~3
+            if name == 'TRAILER!!!':
+                break
+            if not safe_member(name):
+                raise ValueError('Unsafe initrd member path')
+            name = name.removeprefix('./')
+            if stat.S_ISREG(mode) and nlink == 1 and (name in ('init', 'usr/bin/live-boot') or name.startswith(('scripts/', 'etc/init.d/', 'lib/live/boot/', 'usr/lib/live/boot/'))):
+                if size > 256 * 1024 or len(scripts) >= 128:
+                    raise ValueError('Initrd script size/count limit')
+                text = data[start:end]
+                if b'\0' not in text:
+                    if name in scripts:
+                        raise ValueError('Duplicate initrd script')
+                    scripts[name] = text.decode('utf-8', 'replace')
+        data = data[pos:]
+    return scripts
+
+
+def media_capability(paths, read, scripts, notes):
+    evidence = []
+    embedded = http = False
+    for name, text in scripts.items():
+        code = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
+        for variable in re.findall(r'^\s*(\w+)=[\"\']/proxmox\.iso[\"\']\s*$', code, re.M):
+            if len(re.findall(r'\b' + re.escape(variable) + r'=', code)) == 1:
+                code = re.sub(r'\$\{' + re.escape(variable) + r'\}|\$' + re.escape(variable) + r'\b', '/proxmox.iso', code)
+        if re.search(r'\[\s+-[efs]\s+[\"\']?/proxmox\.iso[\"\']?\s*\]', code) and re.search(r'\bmount\b[^\n]*\s[\"\']?/proxmox\.iso(?:[\"\']?\s|$)', code):
+            embedded = True
+            evidence.append(name + ': file test and mount of /proxmox.iso')
+        if name == 'scripts/casper' and re.search(r'iso-url=\*(?:\.iso)?\)', code) and 'URL="${x#iso-url=}"' in code and re.search(r'\bwget\s+"\$\{URL\}"\s+-O\s+"\$\{target\}"', code) and re.search(r'\bmount\s+-o\s+ro\s+"\$\{target\}"', code):
+            http = True
+            evidence.append(name + ': iso-url argument parser, URL downloader and ISO mount')
+    live = {name.rsplit('/', 1)[-1]: '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#')) for name, text in scripts.items() if name.startswith(('lib/live/boot/', 'usr/lib/live/boot/'))}
+    if ('. /usr/bin/live-boot' in scripts.get('scripts/live', '')
+            and '/lib/live/boot/????-*' in scripts.get('usr/bin/live-boot', '')
+            and 'fetch=*)' in live.get('9990-cmdline-old', '')
+            and 'FETCH="${_PARAMETER#fetch=}"' in live.get('9990-cmdline-old', '')
+            and all(token in live.get('9990-mount-http.sh', '') for token in ('for webfile in HTTPFS FTPFS FETCH', 'iso|squashfs|tgz|tar)', 'dest="${mountpoint}/${LIVE_MEDIA_PATH}"', 'wget "${url}" -O "${dest}/$(basename ${url})"'))
+            and all(token in live.get('9990-netboot.sh', '') for token in ('"${FETCH}"', 'do_httpmount'))
+            and all(token in live.get('9990-main.sh', '') for token in ('"${FETCH}"', 'do_netmount'))):
+        http = True
+        evidence.append('Debian live-boot: fetch= parser, main/netboot HTTP handoff, wget squashfs into live media directory')
+    configs = [p for p in paths if p.endswith(('.cfg', '.conf')) and p.startswith(('boot/', 'isolinux/', 'syslinux/', 'efi/'))][:8]
+    for name in configs:
+        text = read(paths[name]) or ''
+        lines = [line.strip()[:240] for line in text.splitlines() if re.match(r'\s*(linux|linuxefi|append|initrd|initrdefi)\s', line, re.I)]
+        evidence.extend(name + ': ' + line for line in lines[:3])
+    state = 'undetermined'
+    if embedded and not http: state = 'required'
+    if http and not embedded: state = 'not-required'
+    return dict(injection_state=state, injection={'required': True, 'not-required': False}.get(state),
+                capability_confidence='medium' if state != 'undetermined' else 'low',
+                evidence=evidence[:32], inspection_notes=notes,
+                rationale='Static handoff pattern; not proof of bootability. Required means required by detected embedded-media route.' if state != 'undetermined' else 'No unambiguous supported handoff established; missing evidence is not evidence that injection is unnecessary.')
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+ROOT = Path(os.getenv('OLLY_PXE_ROOT', '/var/lib/olly-pxe'))
+ISOS = Path(os.getenv('OLLY_PXE_ISO_DIR', '/mnt/isos'))
+HOST = os.getenv('OLLY_PXE_HOST', '192.0.2.53')
+PORT = int(os.getenv('OLLY_PXE_PORT', '16001'))
+USER = os.getenv('OLLY_PXE_USER', 'admin')
+PASSWORD = os.getenv('OLLY_PXE_PASSWORD', '')
+PROFILES = ROOT / 'profiles.json'
+METADATA = ROOT / 'metadata.json'
+BOOT = ROOT / 'bootfiles'
+WINDOWS = ROOT / 'windows'
+ASSETS = ROOT / 'assets'
+AUTH_DB = ROOT / 'users.sqlite3'
+DOCKER_LOG_DIR = Path(os.getenv('OLLY_PXE_DOCKER_LOG_DIR', '/docker-logs'))
+NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$')
+USERNAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$')
+LOCK = threading.RLock()
+TASKS = {}
+SESSIONS = {}
+SESSION_TTL = 8 * 60 * 60
+logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
+LOG = logging.getLogger('olly-pxe')
+def event(message, filename=None):
+    LOG.info('%s: %s', filename or '-', message)
+
+
+@contextmanager
+def auth_db():
+    ROOT.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(AUTH_DB, timeout=5, isolation_level=None)
+    try:
+        connection.execute('PRAGMA busy_timeout=5000')
+        connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute('CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, salt BLOB NOT NULL, password_hash BLOB NOT NULL, role TEXT NOT NULL DEFAULT \'admin\' CHECK(role IN (\'admin\',\'user\')), enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)')
+        connection.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY)')
+        columns = {row[1] for row in connection.execute('PRAGMA table_info(users)')}
+        if 'role' not in columns: connection.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','user'))")
+        if PASSWORD and connection.execute("SELECT 1 FROM users WHERE enabled=1 AND role='admin' LIMIT 1").fetchone() and not connection.execute("SELECT 1 FROM settings WHERE key='bootstrap-promoted'").fetchone():
+            if not connection.execute('SELECT 1 FROM users WHERE username=?', (USER,)).fetchone():
+                salt = os.urandom(16); now = int(time.time())
+                connection.execute('INSERT INTO users(username,salt,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', (USER, salt, password_hash(PASSWORD, salt), 'admin', 1, now, now))
+            connection.execute("INSERT INTO settings(key) VALUES('bootstrap-promoted')")
+        os.chmod(AUTH_DB, 0o600)
+        yield connection
+    finally:
+        connection.close()
+
+
+def valid_username(username):
+    return isinstance(username, str) and USERNAME.fullmatch(username) is not None
+
+
+def valid_password(password):
+    return isinstance(password, str) and 12 <= len(password.encode()) <= 256
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+
+
+def enabled_admin_count(connection):
+    return connection.execute("SELECT COUNT(*) FROM users WHERE enabled=1 AND role='admin'").fetchone()[0]
+
+
+def list_users():
+    with auth_db() as connection:
+        users = [dict(username=row[0], role=row[1], enabled=bool(row[2]), created_at=row[3], updated_at=row[4], bootstrap=False) for row in connection.execute('SELECT username, role, enabled, created_at, updated_at FROM users ORDER BY username')]
+        if enabled_admin_count(connection) == 0 and PASSWORD: users.insert(0, dict(username=USER, role='admin', enabled=True, created_at=None, updated_at=None, bootstrap=True))
+        return users
+
+
+def create_user(username, password, role='admin', bootstrap=False):
+    if not valid_username(username): raise ValueError('Username must be 3-64 letters, numbers, dots, hyphens, or underscores')
+    if role not in ('admin', 'user'): raise ValueError('Role must be admin or user')
+    if bootstrap and role != 'admin': raise ValueError('First local account must be an admin')
+    if not valid_password(password): raise ValueError('Password must be 12-256 bytes')
+    now = int(time.time()); salt = os.urandom(16)
+    try:
+        with auth_db() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            if bootstrap and enabled_admin_count(connection): raise ValueError('Environment bootstrap account is disabled')
+            connection.execute('INSERT INTO users(username,salt,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', (username, salt, password_hash(password, salt), role, 1, now, now))
+            if bootstrap and PASSWORD and username != USER and not connection.execute('SELECT 1 FROM users WHERE username=?', (USER,)).fetchone():
+                bootstrap_salt = os.urandom(16)
+                connection.execute('INSERT INTO users(username,salt,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', (USER, bootstrap_salt, password_hash(PASSWORD, bootstrap_salt), 'admin', 1, now, now))
+            connection.commit()
+    except sqlite3.IntegrityError:
+        raise ValueError('Username already exists') from None
+
+
+def change_password(username, password):
+    if not valid_password(password): raise ValueError('Password must be 12-256 bytes')
+    salt = os.urandom(16); now = int(time.time())
+    with auth_db() as connection:
+        if not connection.execute('UPDATE users SET salt=?, password_hash=?, updated_at=? WHERE username=?', (salt, password_hash(password, salt), now, username)).rowcount:
+            raise ValueError('Unknown user')
+
+
+def change_own_password(username, current_password, password):
+    header = 'Basic ' + base64.b64encode((username + ':' + current_password).encode()).decode()
+    if not authenticate(header): raise ValueError('Invalid current password')
+    try:
+        change_password(username, password)
+    except ValueError as exc:
+        if str(exc) == 'Unknown user' and username == USER and PASSWORD:
+            create_user(username, password, bootstrap=True)
+        else:
+            raise
+
+
+def set_user_enabled(username, enabled):
+    with auth_db() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('SELECT role, enabled FROM users WHERE username=?', (username,)).fetchone()
+        if row is None: raise ValueError('Unknown user')
+        if not enabled and row[0] == 'admin' and row[1] and enabled_admin_count(connection) == 1: raise ValueError('Cannot disable last enabled admin')
+        connection.execute('UPDATE users SET enabled=?, updated_at=? WHERE username=?', (int(enabled), int(time.time()), username))
+        connection.commit()
+
+
+def delete_user(username):
+    with auth_db() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('SELECT role, enabled FROM users WHERE username=?', (username,)).fetchone()
+        if row is None: raise ValueError('Unknown user')
+        if row[0] == 'admin' and row[1] and enabled_admin_count(connection) == 1: raise ValueError('Cannot delete last enabled admin')
+        connection.execute('DELETE FROM users WHERE username=?', (username,))
+        connection.commit()
+
+
+def authenticate(header):
+    if not header.startswith('Basic '): return None
+    try:
+        username, password = base64.b64decode(header[6:], validate=True).decode().split(':', 1)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    with auth_db() as connection:
+        row = connection.execute('SELECT salt, password_hash, role FROM users WHERE username=? AND enabled=1', (username,)).fetchone()
+        bootstrap = enabled_admin_count(connection) == 0
+    if row and hmac.compare_digest(password_hash(password, row[0]), row[1]): return dict(username=username, role=row[2], bootstrap=False)
+    if bootstrap and PASSWORD and hmac.compare_digest(username, USER) and hmac.compare_digest(password, PASSWORD): return dict(username=username, role='admin', bootstrap=True)
+    return None
+
+
+def profiles():
+    try: return json.loads(PROFILES.read_text())
+    except FileNotFoundError: return []
+
+def save(items):
+    ROOT.mkdir(parents=True, exist_ok=True)
+    temp = PROFILES.with_suffix('.tmp')
+    temp.write_text(json.dumps(items, indent=2) + '\n')
+    temp.replace(PROFILES)
+
+def metadata():
+    try: return json.loads(METADATA.read_text())
+    except (FileNotFoundError, ValueError): return {}
+
+def save_metadata(items):
+    ROOT.mkdir(parents=True, exist_ok=True)
+    temp = METADATA.with_suffix('.tmp')
+    temp.write_text(json.dumps(items, indent=2, sort_keys=True) + '\n')
+    temp.replace(METADATA)
+
+def iso_names():
+    return sorted(p.name for p in ISOS.iterdir() if p.is_file() and p.suffix.lower() == '.iso')
+
+def iso_library():
+    imported={p['filename']:p for p in profiles()}
+    meta=metadata()
+    return [dict(filename=name,size=(ISOS/name).stat().st_size,profile=imported.get(name),meta=meta.get(name)) for name in iso_names()]
+
+def iso_scan(iso):
+    listing = bounded_run(['7z','l','-slt',str(iso)], 8 * 1024 * 1024).decode('utf-8', 'replace')
+    paths, header, sizes, seen, current = {}, {}, {}, False, None
+    for line in listing.splitlines():
+        if line.startswith('Path = '):
+            p = line[7:].strip().replace('\\','/')
+            current = None
+            if not seen:
+                seen = True; header['path'] = p
+            else:
+                current = p.lower().lstrip('/')
+                paths[current] = p
+        elif line.startswith('Size = ') and current:
+            try: sizes[current] = int(line[7:].strip())
+            except ValueError: pass
+        elif line.startswith('Volume: '): header['volume'] = line[8:].strip()
+        elif line.startswith('VolumeId: '): header.setdefault('volume', line[10:].strip())
+        elif line.startswith('Comment = '): header['comment'] = line[10:].strip()
+        elif line.startswith('Type = '): header['type'] = line[7:].strip()
+        elif line.startswith('ImplementationId: '): header['implementation_id'] = line[18:].strip()
+        elif line.startswith('ApplicationId: '): header['application_id'] = line[15:].strip()
+    header['sizes'] = sizes
+    if not header.get('volume'):
+        header['volume'] = volume_label(iso)
+    return paths, header
+
+def iso_read(iso, internal):
+    if not safe_member(internal): return None
+    try:
+        return bounded_run(['7z','x','-so','-spd',str(iso),internal], 256 * 1024).decode('utf-8', 'replace')
+    except (ValueError, OSError):
+        return None
+
+def _shell_vals(text):
+    return {k: v for k, v in re.findall(r"^(\w+)=['\"]?([^'\"\r\n]*)['\"]?$", text, re.M)}
+
+
+def _wim_reshdr(data, off):
+    size = int.from_bytes(data[off:off + 7], 'little')
+    flags = data[off + 7]
+    offset = struct.unpack('<Q', data[off + 8:off + 16])[0]
+    usize = struct.unpack('<Q', data[off + 16:off + 24])[0]
+    return size, flags, offset, usize
+
+
+def _readn(stream, n, deadline):
+    out = bytearray()
+    while len(out) < n:
+        if time.monotonic() > deadline:
+            raise ValueError('WIM stream time limit')
+        chunk = stream.read(min(65536, n - len(out)))
+        if not chunk:
+            break
+        out.extend(chunk)
+    return bytes(out)
+
+
+def _skip(stream, n, deadline):
+    while n > 0:
+        if time.monotonic() > deadline:
+            raise ValueError('WIM stream time limit')
+        chunk = stream.read(min(1024 * 1024, n))
+        if not chunk:
+            break
+        n -= len(chunk)
+
+
+def _wim_xml_text(raw):
+    if raw.startswith(b'\xff\xfe'):
+        return raw[2:].decode('utf-16-le', 'replace')
+    if raw.startswith(b'\xef\xbb\xbf'):
+        return raw[3:].decode('utf-8', 'replace')
+    if raw.startswith(b'<\x00'):
+        return raw.decode('utf-16-le', 'replace')
+    return raw.decode('utf-8', 'replace')
+
+
+def wim_info(iso, member, cap=WIM_XML_CAP, timeout=90):
+    """Bounded read of a WIM member's header and XML data, without extracting it."""
+    proc = subprocess.Popen(['7z', 'x', '-so', '-spd', str(iso), member],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + timeout
+    try:
+        header = _readn(proc.stdout, 208, deadline)
+        if len(header) < 208 or header[:8] != WIM_MAGIC:
+            return None, None
+        info = dict(images=int.from_bytes(header[0x2c:0x30], 'little'),
+                    wim_version=int.from_bytes(header[0x0c:0x10], 'little'))
+        size, flags, offset, usize = _wim_reshdr(header, 0x48)
+        info['xml_offset'], info['xml_size'] = offset, usize
+        if not (0 < usize <= WIM_XML_MAX) or offset + usize > cap:
+            return None, info
+        _skip(proc.stdout, max(0, offset - 208), deadline)
+        return _wim_xml_text(_readn(proc.stdout, usize, deadline)), info
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None, None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def _int_or_none(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _xml_tag(xml, tag):
+    m = re.search(r'<' + tag + r'\b[^>]*>\s*([^<]*?)\s*</' + tag + r'>', xml)
+    return m.group(1).strip() if m else None
+
+
+def _parse_windows_xml(xml):
+    arch = _xml_tag(xml, 'ARCH')
+    return dict(
+        major=_int_or_none(_xml_tag(xml, 'MAJOR')),
+        minor=_int_or_none(_xml_tag(xml, 'MINOR')),
+        build=_int_or_none(_xml_tag(xml, 'BUILD')),
+        spbuild=_int_or_none(_xml_tag(xml, 'SPBUILD')),
+        arch=ARCH_NAMES.get(arch, arch),
+        edition_id=_xml_tag(xml, 'EDITIONID'),
+        install_type=_xml_tag(xml, 'INSTALLATIONTYPE'),
+    )
+
+
+def windows_image_meta(iso, paths):
+    info = {}
+    notes = []
+    boot = 'sources/boot.wim' if 'sources/boot.wim' in paths else None
+    inst = next((p for p in ('sources/install.wim', 'sources/install.esd') if p in paths), None)
+    if boot:
+        xml, hi = wim_info(iso, paths[boot])
+        if xml:
+            w = _parse_windows_xml(xml)
+            info.update(major=w['major'], minor=w['minor'], build=w['build'],
+                        spbuild=w['spbuild'], arch=w['arch'], build_source='boot.wim XML')
+        elif hi:
+            notes.append(f"boot.wim XML not read (offset {hi['xml_offset']}, size {hi['xml_size']})")
+    if inst:
+        _, hi = wim_info(iso, paths[inst], cap=208)
+        if hi and hi.get('images'):
+            info['editions'] = hi['images']
+            info['editions_source'] = inst + ' header'
+        notes.append(inst + ' XML beyond scan budget; edition names and client/server type not read')
+    if notes:
+        info['notes'] = notes
+    return info
+
+
+def filename_hint(name):
+    hint = {}
+    if not name:
+        return hint
+    base = name.lower()
+    m = re.search(r'(?:^|[^0-9])(\d{2})h(\d)(?:[^0-9]|$)', base)
+    if m:
+        hint['release'] = f"{m.group(1)}H{m.group(2)}"
+    fam = re.search(r'\bwin(?:dows)?[ _.-]*(11|10|7|8\.1|8)(?![0-9])', base)
+    if fam:
+        hint['family'] = {'11': 'Windows 11', '10': 'Windows 10', '7': 'Windows 7', '8.1': 'Windows 8.1', '8': 'Windows 8'}[fam.group(1)]
+    return hint
+
+
+def _os_release(text):
+    vals = {}
+    for line in (text or '').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        vals[k] = v.strip().strip('"').strip("'")
+    return vals
+
+
+def _is_bazzite(*texts):
+    return any('bazzite' in (t or '').lower() for t in texts)
+
+
+def _bazzite_release(version):
+    if version and version not in ('unknown',):
+        if re.fullmatch(r'\d+(\.\d+)*', version):
+            return version
+        if not any(w in version.lower() for w in ('rolling', 'rawhide', 'latest', 'stable', 'devel', 'unknown')):
+            return version
+    return 'rolling release'
+
+def clonezilla_args(paths, read):
+    name = paths.get('syslinux/isolinux.cfg')
+    if not name:
+        return None
+    text = read(name) or ''
+    blocks = re.split(r'(?im)^label\s+', text)[1:]
+    kms = [block for block in blocks if block.splitlines()[0].strip() == 'Clonezilla live KMS']
+    for block in kms or blocks:
+        if not kms and not re.search(r'(?im)^\s*MENU DEFAULT\s*$', block):
+            continue
+        if not re.search(r'(?im)^\s*kernel /live/vmlinuz\s*$', block):
+            return None
+        match = re.search(r'(?im)^\s*append ([^\r\n]+)', block)
+        args = match.group(1).strip() if match else ''
+        if len(args) > 4096 or re.search(r'[$`;&|<>\\\\\x00-\x1f]', args):
+            return None
+        import shlex
+        try:
+            tokens = shlex.split(args)
+        except ValueError:
+            return None
+        required = ('initrd=/live/initrd.img', 'boot=live', 'noswap', 'ocs_live_run=ocs-live-general', 'ocs_live_batch=no', 'ocs_live_extra_param=')
+        if not all(tokens.count(token) == 1 for token in required):
+            return None
+        if any(token.startswith(('fetch=', 'httpfs=', 'netboot=', 'ocs_prerun', 'ocs_postrun')) for token in tokens):
+            return None
+        return re.sub(r'(^|\s)initrd=/live/initrd.img(?=\s|$)', '', args).strip()
+    return None
+
+
+def _volume_identity(label):
+    match = re.match(r'^alpine-\w+\s+(\d+(?:\.\d+)+)', label, re.I)
+    if match: return 'Alpine Linux', match.group(1)
+    match = re.match(r'^ARCH[_-]?(\d{6})$', label, re.I)
+    if match: return 'Arch Linux', match.group(1)
+    match = re.match(r'^Debian\s+(\d+(?:\.\d+)+)', label, re.I)
+    if match: return 'Debian', match.group(1)
+    if re.match(r'^(?:CorePure64|CorePlus|TinyCore|Core)\b', label, re.I): return 'Tiny Core Linux', None
+    return None
+
+
+def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, filename=None):
+    meta = dict(os='unknown', version='unknown', codename=None, source='none',
+                confidence='none', adapter='unsupported', injection=None, arch=None, scan_version=SCAN_VERSION)
+    if 'sources/boot.wim' in paths and 'setup.exe' in paths:
+        meta['adapter'] = 'windows'
+    elif all(k in paths for k in ('boot/linux26', 'boot/initrd.img', 'pbs-installer.squashfs')):
+        meta['adapter'] = 'pbs-native'
+    elif all(k in paths for k in ('boot/linux26', 'boot/initrd.img', 'pve-installer.squashfs', 'pve-base.squashfs')):
+        meta['adapter'] = 'pve-native'
+    elif all(k in paths for k in ('live/vmlinuz', 'live/initrd.img', 'live/filesystem.squashfs', 'live/clonezilla-live-version')):
+        args = clonezilla_args(paths, read)
+        if args:
+            meta.update(adapter='clonezilla-live', boot_args=args)
+    elif 'casper/vmlinuz' in paths and ('casper/initrd' in paths or 'casper/initrd.lz' in paths):
+        meta['adapter'] = 'linux-casper'
+    layout_adapter = meta['adapter']
+    meta.update(media_capability(paths, read, scripts or {}, notes or []))
+    meta['adapter_status'] = 'candidate-needs-validation'
+    if layout_adapter == 'windows':
+        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Existing Windows wimboot/SMB adapter uses extracted setup media, not ISO injection.')
+        meta['evidence'].append('sources/boot.wim + setup.exe: existing Windows adapter layout')
+    elif layout_adapter in ('pbs-native', 'pve-native') and meta['injection_state'] == 'required':
+        meta['adapter_status'] = 'supported-static'
+    elif layout_adapter in ('linux-casper', 'clonezilla-live') and meta['injection_state'] == 'not-required':
+        meta['adapter_status'] = 'supported-static'
+    else:
+        meta['adapter'] = 'generic-iso'
+        if layout_adapter == 'unsupported':
+            meta['evidence'].append('No proven adapter layout; falling back to direct ISO boot (sanboot) over HTTP for any bootable ISO')
+    meta['boot_verification'] = 'Not hardware-verified by static inspection'
+    if layout_adapter == 'clonezilla-live' and meta['adapter'] == 'clonezilla-live':
+        meta['evidence'].append('syslinux/isolinux.cfg: KMS live/vmlinuz entry (default fallback); interactive Clonezilla args preserved, initrd path replaced for PXE')
+    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper') else 'generic-iso'
+
+    info = read('.disk/info') if '.disk/info' in paths else None
+    treeinfo = read('.treeinfo') if '.treeinfo' in paths else None
+    discinfo = read('.discinfo') if '.discinfo' in paths else None
+    os_rel_path = next((p for p in paths if p.rsplit('/', 1)[-1] == 'os-release'), None)
+    os_rel = read(paths[os_rel_path]) if os_rel_path else None
+
+    if info:
+        vals = _shell_vals(info)
+        if 'PRODUCTLONG' in vals:
+            meta['os'] = vals['PRODUCTLONG'] or 'Proxmox'
+            v = vals.get('RELEASE')
+            if v and vals.get('ISORELEASE'): v = f"{v}-{vals['ISORELEASE']}"
+            meta['version'] = v or 'unknown'
+            meta['product'] = vals.get('PRODUCT')
+            meta['source'] = '.disk/info'; meta['confidence'] = 'high'
+        else:
+            first = info.strip().splitlines()[0] if info.strip() else ''
+            u = re.match(r'^Ubuntu(?:-(\w+))?\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*(LTS)?\s*(?:"([^"]+)")?', first)
+            m = re.match(r'^Linux Mint\s+([0-9]+(?:\.[0-9]+)*)\s*(?:"([^"]+)")?', first)
+            d = re.match(r'^Debian GNU/Linux\s+(none|[0-9]+(?:\.[0-9]+)*)\s*"([^"]+)"', first)
+            if u:
+                meta['os'] = 'Ubuntu' + (f" {u.group(1).title()}" if u.group(1) else '')
+                ver = u.group(2)
+                if u.group(3): ver += ' LTS'
+                meta['version'] = ver; meta['codename'] = u.group(4)
+                meta['source'] = '.disk/info'; meta['confidence'] = 'high'
+            elif m:
+                meta['os'] = 'Linux Mint'; meta['version'] = m.group(1); meta['codename'] = m.group(2)
+                meta['source'] = '.disk/info'; meta['confidence'] = 'high'
+            elif d:
+                meta['os'] = 'Debian'; meta['version'] = 'unknown' if d.group(1) == 'none' else d.group(1); meta['codename'] = d.group(2)
+                meta['source'] = '.disk/info'; meta['confidence'] = 'medium' if d.group(1) == 'none' else 'high'
+            else:
+                meta['os'] = first[:80] or 'unknown'
+                meta['source'] = '.disk/info'; meta['confidence'] = 'low'
+            arch = re.search(r'\b(amd64|x86_64|i386|arm64)\b', first)
+            if arch: meta['arch'] = arch.group(1)
+    elif treeinfo:
+        name = re.search(r'^\s*name\s*=\s*(.+)$', treeinfo, re.M)
+        ver = re.search(r'^\s*version\s*=\s*(.+)$', treeinfo, re.M)
+        arch = re.search(r'^\s*arch\s*=\s*(.+)$', treeinfo, re.M)
+        if name: meta['os'] = name.group(1).strip()
+        if ver: meta['version'] = ver.group(1).strip()
+        if arch: meta['arch'] = arch.group(1).strip()
+        meta['source'] = '.treeinfo'; meta['confidence'] = 'high' if ver else 'medium'
+    elif os_rel:
+        vals = _os_release(os_rel)
+        if vals.get('NAME') or vals.get('ID'):
+            meta['os'] = vals.get('NAME') or vals.get('ID')
+            v = vals.get('VERSION') or vals.get('VERSION_ID')
+            if v: meta['version'] = v
+            meta['source'] = os_rel_path; meta['confidence'] = 'high' if v else 'medium'
+    elif discinfo:
+        lines = [l for l in discinfo.splitlines() if l.strip()]
+        if len(lines) >= 2:
+            meta['os'] = lines[1].strip()[:80]; meta['source'] = '.discinfo'; meta['confidence'] = 'low'
+
+    if meta['os'] == 'unknown' and 'arch/version' in paths:
+        version = (read(paths['arch/version']) or '').strip()
+        if version: meta.update(os='Arch Linux', version=version, source='arch/version', confidence='high')
+    elif meta['os'] == 'unknown' and '.alpine-release' in paths:
+        release = (read(paths['.alpine-release']) or '').split()
+        match = re.search(r'(\d+(?:\.\d+)+)', release[0]) if release else None
+        if match: meta.update(os='Alpine Linux', version=match.group(1), source='.alpine-release', confidence='high')
+
+    vol = (header.get('volume') or '').strip()
+    if meta['os'] == 'unknown' and vol:
+        identity = _volume_identity(vol)
+        if identity:
+            meta.update(os=identity[0], version=identity[1] or 'unknown', source='volume-label', confidence='medium')
+        elif vol.lower() not in ('udf volume', 'cdrom', 'cd_rom'):
+            meta['os'] = vol; meta['source'] = 'volume-label'; meta['confidence'] = 'low'
+
+    if meta['os'] == 'Tiny Core Linux' and meta.get('version') in ('unknown', None):
+        match = re.search(r'core(?:pure64|plus)?[-_ ]?(\d+(?:\.\d+)+)', (filename or '').lower())
+        if match:
+            meta['version'] = match.group(1); meta['version_source'] = 'filename-hint'; meta['version_confidence'] = 'low'
+
+    if _is_bazzite(meta.get('os') or '', vol):
+        meta['os'] = 'Bazzite'
+        meta['version'] = _bazzite_release(meta.get('version'))
+        if meta['source'] in ('none', None): meta['source'] = 'volume-label'
+        if meta['confidence'] in ('none', 'low'): meta['confidence'] = 'medium'
+
+    if meta['adapter'] == 'windows':
+        win = windows or {}
+        hint = filename_hint(filename or '')
+        build = win.get('build')
+        major, minor = win.get('major'), win.get('minor')
+        if build is not None:
+            meta['build'] = build
+            meta['build_source'] = win.get('build_source', 'wim-xml')
+            if major == 6 and minor == 1: family = 'Windows 7'
+            elif major == 6 and minor == 2: family = 'Windows 8'
+            elif major == 6 and minor == 3: family = 'Windows 8.1'
+            elif major == 10: family = 'Windows 11' if build >= 22000 else 'Windows 10'
+            else: family = None
+            meta['os'] = family or 'Windows'
+            meta['source'] = win.get('build_source', 'wim-xml')
+            meta['confidence'] = 'medium'
+        else:
+            meta['os'] = hint.get('family') or 'Windows'
+            meta['confidence'] = 'low'
+            if hint.get('family'):
+                meta['source'] = 'filename-hint'
+        if hint.get('release'):
+            meta['version'] = hint['release']
+            meta['version_source'] = 'filename-hint'
+            meta['version_confidence'] = 'low'
+        elif build is not None:
+            meta['version'] = f"build {build}"
+            meta['version_source'] = win.get('build_source', 'wim-xml')
+            meta['version_confidence'] = 'medium'
+        if win.get('arch'): meta['arch'] = win['arch']
+        if win.get('spbuild') is not None: meta['service_build'] = win['spbuild']
+        if win.get('editions'):
+            meta['editions'] = win['editions']
+            meta['editions_source'] = win.get('editions_source')
+        sizes = header.get('sizes') or {}
+        if sizes.get('sources/boot.wim'):
+            meta['boot_wim_size'] = sizes['sources/boot.wim'] // (1024 * 1024)
+        if win.get('notes'):
+            meta.setdefault('inspection_notes', [])
+            meta['inspection_notes'].extend(win['notes'])
+        cv = read('sources/cversion.ini') if 'sources/cversion.ini' in paths else None
+        mb = re.search(r'MinClient\s*=\s*([0-9.]+)', cv or '')
+        if mb:
+            meta['minimum_client_version'] = mb.group(1)
+
+    if meta['os'] == 'unknown':
+        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows'}.get(meta['adapter'])
+        if layout_os:
+            meta['os'] = layout_os
+            if meta['source'] == 'none': meta['source'] = 'layout'
+            if meta['confidence'] == 'none': meta['confidence'] = 'low'
+    return meta
+
+def detect_iso(iso):
+    return inspect_iso(iso)[0]
+
+ISO_SECTOR = 2048
+
+def volume_label(iso):
+    """Read the ISO9660 primary volume descriptor's volume identifier."""
+    try:
+        with Path(iso).open('rb') as handle:
+            handle.seek(16 * ISO_SECTOR); pvd = handle.read(72)
+    except OSError:
+        return ''
+    if len(pvd) < 72 or pvd[0] != 1 or pvd[1:6] != b'CD001':
+        return ''
+    return pvd[40:72].decode('ascii', 'replace').strip()
+
+def el_torito(iso):
+    """True when the image has an ISO9660 El Torito boot record (what iPXE sanboot chains)."""
+    try:
+        with Path(iso).open('rb') as handle:
+            handle.seek(16 * ISO_SECTOR); pvd = handle.read(ISO_SECTOR)
+            handle.seek(17 * ISO_SECTOR); brvd = handle.read(ISO_SECTOR)
+    except OSError:
+        return False
+    return (len(pvd) == ISO_SECTOR and pvd[0] == 1 and pvd[1:6] == b'CD001'
+            and len(brvd) == ISO_SECTOR and brvd[0] == 0 and brvd[1:6] == b'CD001'
+            and brvd[7:39].startswith(b'EL TORITO SPECIFICATION'))
+
+def apply_boot_record(meta, iso):
+    """Promote a generic-iso adapter when the image is independently bootable."""
+    if meta.get('adapter') == 'generic-iso' and el_torito(iso):
+        meta['adapter_status'] = 'supported-static'
+        meta.setdefault('evidence', []).append('ISO9660 El Torito boot record present; iPXE sanboot can chain the boot image')
+        meta['rationale'] = 'Valid El Torito boot catalog detected; the ISO is booted directly as a network block device.'
+    return meta
+
+def inspect_iso(iso):
+    with SCAN_LOCK:
+        paths, header = iso_scan(iso)
+        scripts, notes = {}, []
+        candidates = [p for p in paths if re.search(r'(^|/)(initrd[^/]*|initramfs[^/]*)$', p)]
+        preferred = next((p for p in ('boot/initrd.img', 'casper/initrd', 'casper/initrd.lz') if p in paths), None)
+        chosen = preferred or (candidates[0] if len(candidates) == 1 else None)
+        if chosen:
+            try:
+                if not safe_member(paths[chosen]): raise ValueError('Unsafe ISO member path')
+                data = bounded_run(['7z','x','-so','-spd',str(iso),paths[chosen]], 128 * 1024 * 1024)
+                scripts = initrd_scripts(data)
+                notes.append(chosen + ': static prefix inspection; compressed input <=128 MiB, decoded budget <=512 MiB; absence is inconclusive')
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                notes.append(chosen + ': inspection incomplete: ' + str(exc)[:160])
+        else:
+            notes.append('No unique initrd selected; ambiguous or missing layout')
+        win = windows_image_meta(iso, paths) if any(k in paths for k in ('sources/boot.wim', 'sources/install.wim', 'sources/install.esd')) else None
+        meta = detect_meta(paths, header, lambda internal: iso_read(iso, internal), scripts, notes, windows=win, filename=iso.name)
+        return apply_boot_record(meta, iso), paths
+
+def scan_iso(filename):
+    if filename not in iso_names() or not NAME.fullmatch(filename): raise ValueError('Unknown ISO')
+    meta = detect_iso(ISOS / filename)
+    with LOCK:
+        items = metadata(); items[filename] = meta; save_metadata(items)
+    return meta
+
+def scan_worker(filename):
+    try:
+        task(filename, 'working', 'Inspecting ISO metadata...', 10)
+        meta = scan_iso(filename)
+        task(filename, 'ready', f"Detected: {meta['os']} {meta['version']}", 100)
+        event(f"Scan complete: {meta['os']} {meta['version']}", filename)
+    except Exception as exc:
+        task(filename, 'error', str(exc)[:300]); event('Scan failed: ' + str(exc)[:200], filename)
+
+def extract_one(iso, internal, target):
+    if not safe_member(internal): raise ValueError('Unsafe ISO member path')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix('.tmp')
+    with temp.open('wb') as out:
+        subprocess.run(['7z','x','-so','-spd',str(iso),internal], stdout=out, stderr=subprocess.PIPE, check=True)
+    if not temp.stat().st_size: raise RuntimeError('Empty extracted file: '+internal)
+    temp.replace(target)
+
+def import_iso(filename):
+    if filename not in iso_names() or not NAME.fullmatch(filename): raise ValueError('Unknown ISO')
+    task(filename,'working','Reading ISO contents...',15)
+    iso = ISOS / filename
+    slug = re.sub('[^a-z0-9-]', '-', iso.stem.lower().replace('_','-').replace('.','-'))[:100].strip('-')
+    meta, paths = inspect_iso(iso)
+    kind = meta['adapter']
+    if kind == 'windows':
+        target = WINDOWS / slug
+        target.mkdir(parents=True, exist_ok=True)
+        task(filename,'working','Extracting Windows Setup files...',35)
+        subprocess.run(['7z','x',str(iso),f'-o{target}','-y'], capture_output=True, check=True)
+        if not (target/'sources/boot.wim').is_file() or not (target/'setup.exe').is_file():
+            raise RuntimeError('Windows ISO is missing setup.exe or sources/boot.wim')
+    elif kind in ('pbs-native', 'pve-native'):
+        target = BOOT / slug
+        task(filename,'working','Extracting Proxmox kernel...',45)
+        extract_one(iso, paths['boot/linux26'], target/'vmlinuz')
+        task(filename,'working','Extracting Proxmox initrd...',75)
+        extract_one(iso, paths['boot/initrd.img'], target/'initrd')
+    elif kind == 'clonezilla-live':
+        target = BOOT / slug
+        for member, leaf in (('live/vmlinuz', 'vmlinuz'), ('live/initrd.img', 'initrd'), ('live/filesystem.squashfs', 'filesystem.squashfs')):
+            task(filename, 'working', 'Extracting ' + member, 60)
+            extract_one(iso, paths[member], target/leaf)
+    elif kind == 'linux-casper':
+        target = BOOT / slug
+        task(filename,'working','Extracting Linux kernel...',40)
+        extract_one(iso, paths['casper/vmlinuz'], target/'vmlinuz')
+        task(filename,'working','Extracting Linux initrd...',75)
+        key = 'casper/initrd' if 'casper/initrd' in paths else 'casper/initrd.lz'
+        extract_one(iso, paths[key], target/'initrd')
+    elif kind == 'generic-iso':
+        task(filename,'working','Registering direct ISO boot...',75)
+    else:
+        raise ValueError('Unsupported ISO layout')
+    profile = dict(slug=slug, filename=filename, kind=kind, title=iso.stem, enabled=True)
+    if kind == 'clonezilla-live': profile['args'] = meta['boot_args']
+    with LOCK:
+        save([p for p in profiles() if p['slug'] != slug] + [profile])
+        items = metadata(); items[filename] = meta; save_metadata(items)
+    return profile
+
+def task(filename, state, message, progress=0):
+    LOG.info('%s: [%s%%] %s',filename,progress,message)
+    with LOCK:
+        TASKS[filename]={'state':state,'message':message,'progress':progress}
+
+def import_worker(filename):
+    try:
+        event('Import started', filename)
+        task(filename,'working','Inspecting ISO layout...',5)
+        profile=import_iso(filename)
+        task(filename,'ready',f"Ready: {profile['kind']}",100)
+        event(f"Imported as {profile['kind']}", filename)
+    except Exception as exc:
+        task(filename,'error',str(exc)[:300]); event('Import failed: ' + str(exc)[:200], filename)
+
+def remove_iso(filename):
+    if filename not in iso_names() or not NAME.fullmatch(filename): raise ValueError('Unknown ISO')
+    with LOCK:
+        items=profiles(); profile=next((p for p in items if p['filename']==filename),None)
+        if profile:
+            shutil.rmtree((WINDOWS if profile['kind']=='windows' else BOOT)/profile['slug'],ignore_errors=True)
+            save([p for p in items if p['filename']!=filename])
+        meta=metadata(); meta.pop(filename,None); save_metadata(meta)
+        (ISOS/filename).unlink()
+    event('Deleted ISO and extracted boot files', filename)
+
+def unimport_iso(filename):
+    if filename not in iso_names() or not NAME.fullmatch(filename): raise ValueError('Unknown ISO')
+    with LOCK:
+        items=profiles(); profile=next((p for p in items if p['filename']==filename),None)
+        if not profile: raise ValueError('ISO not imported')
+        shutil.rmtree((WINDOWS if profile['kind']=='windows' else BOOT)/profile['slug'],ignore_errors=True)
+        save([p for p in items if p['filename']!=filename])
+    event('Un-imported (ISO kept in library)', filename)
+    return profile
+
+def rename_iso(filename, new_name):
+    if filename not in iso_names() or not NAME.fullmatch(filename): raise ValueError('Unknown ISO')
+    if not NAME.fullmatch(new_name) or not new_name.lower().endswith('.iso'): raise ValueError('Invalid ISO name')
+    if new_name in iso_names(): raise ValueError('ISO already exists')
+    with LOCK:
+        (ISOS/filename).replace(ISOS/new_name)
+        items=profiles()
+        for profile in items:
+            if profile['filename']==filename: profile['filename']=new_name
+        save(items)
+        meta=metadata()
+        if filename in meta:
+            meta[new_name]=meta.pop(filename); save_metadata(meta)
+    event(f'Renamed to {new_name}', filename)
+
+def _blocked_address(host):
+    """Reject loopback/link-local/unspecified targets to limit SSRF blast radius."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return True
+    for info in infos:
+        try:
+            address = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved:
+            return True
+    return False
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        host = urlsplit(newurl).hostname
+        if not host or _blocked_address(host): raise urllib.error.URLError('Redirect to a blocked address')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+def fetch_url(url, filename=None):
+    parsed = urlsplit(url)
+    if parsed.scheme not in ('http', 'https'): raise ValueError('Only http and https URLs are supported')
+    if not parsed.hostname: raise ValueError('Invalid URL')
+    if _blocked_address(parsed.hostname): raise ValueError('URL resolves to a blocked address')
+    name = filename or unquote(parsed.path.rsplit('/', 1)[-1])
+    if not NAME.fullmatch(name) or not name.lower().endswith('.iso'): raise ValueError('URL path must end in .iso')
+    if name in iso_names(): raise ValueError('ISO already exists')
+    temp = ISOS / (name + '.uploading')
+    event('Downloading ISO from URL', name)
+    total = 0
+    try:
+        request = urllib.request.Request(url, headers={'User-Agent': 'olly-pxe'})
+        opener = urllib.request.build_opener(_SafeRedirect)
+        with opener.open(request, timeout=30) as response, temp.open('wb') as out:
+            declared = int(response.headers.get('Content-Length') or 0)
+            if declared > 30 * 1024**3: raise ValueError('ISO too large')
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk: break
+                total += len(chunk)
+                if total > 30 * 1024**3: raise ValueError('ISO too large')
+                out.write(chunk)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+    if total == 0:
+        temp.unlink(missing_ok=True); raise RuntimeError('Empty download')
+    temp.replace(ISOS / name)
+    event(f'Download complete ({total // (1024 * 1024)} MiB)', name)
+    kick_scan(name)
+    return name
+
+def support_label(kind):
+    return {'windows':'Windows Setup (wimboot)','linux-casper':'Linux casper','clonezilla-live':'Clonezilla Live (HTTP squashfs)','pve-native':'Proxmox VE (native)','pbs-native':'Proxmox Backup Server (native)','pbs-iscsi':'Proxmox Backup Server (native)','generic-iso':'Direct ISO boot (sanboot)'}.get(kind,'unsupported' if kind=='unsupported' else 'not detected')
+
+
+BOOT_METHOD = {
+    'windows': 'Loads installation media into memory',
+    'pbs-native': 'Loads installation media into memory',
+    'pbs-iscsi': 'Loads installation media into memory',
+    'pve-native': 'Loads installation media into memory',
+    'linux-casper': 'Downloads installation media over the network',
+    'clonezilla-live': 'Downloads installation media over the network',
+    'generic-iso': 'Boots the ISO directly over the network (HTTP, block device)',
+}
+
+
+def boot_primary(m, p):
+    if not p:
+        return 'Not imported', 'neutral'
+    status = m.get('adapter_status', 'undetermined')
+    if status == 'supported-static':
+        return 'Ready to boot', 'ok'
+    if status == 'candidate-needs-validation':
+        return 'Needs testing', 'warn'
+    return 'Not supported yet', 'bad'
+
+
+def boot_method_line(kind, m):
+    text = BOOT_METHOD.get(kind)
+    if not text:
+        return ''
+    ram = None
+    if kind == 'windows' and m.get('boot_wim_size'):
+        ram = f"boot.wim ~{m['boot_wim_size']} MiB is loaded into RAM"
+    elif kind in ('pbs-native', 'pbs-iscsi', 'pve-native'):
+        ram = 'ISO is loaded into RAM by initrd injection'
+    return text + ((' · ' + ram) if ram else '')
+
+
+def os_label(m):
+    osn = html.escape(str(m.get('os') or 'unknown'))
+    ver = m.get('version')
+    if m.get('os') == 'Bazzite' and ver == 'rolling release':
+        return '<strong>Bazzite</strong> <span class=sub>(rolling release)</span>'
+    parts = [f'<strong>{osn}</strong>']
+    if ver and ver not in ('unknown', None):
+        v = html.escape(str(ver))
+        if m.get('version_source') == 'filename-hint':
+            v += ' <span class=tag title="Release read from the ISO filename, not from image metadata">filename hint</span>'
+        parts.append(f'<span class=sub>{v}</span>')
+    return ' '.join(parts)
+
+
+def meta_cell(name):
+    m = metadata().get(name)
+    if not m: return '<td class=unknown>not scanned</td>'
+    bits = []
+    if m.get('build'): bits.append('build ' + html.escape(str(m['build'])))
+    if m.get('editions'): bits.append(str(m['editions']) + ' editions')
+    if m.get('arch'): bits.append(html.escape(str(m['arch'])))
+    if m.get('codename'): bits.append(html.escape(str(m['codename'])))
+    if m.get('minimum_client_version'): bits.append('MinClient ' + html.escape(str(m['minimum_client_version'])))
+    detail = ' &middot; '.join(bits)
+    return (f"<td>{os_label(m)}"
+            f"{('<div class=sub>' + detail + '</div>') if detail else ''}"
+            f"<small>via {html.escape(str(m.get('source','none')))} &middot; {html.escape(str(m.get('confidence','none')))} confidence</small></td>")
+
+
+def evidence_summary(evidence, notes):
+    parts = []
+    if evidence:
+        n = len(evidence)
+        parts.append(f"{n} detection cue{'s' if n != 1 else ''}")
+    if notes:
+        n = len(notes)
+        parts.append(f"{n} inspection note{'s' if n != 1 else ''}")
+    return ', '.join(parts) if parts else 'None recorded'
+
+
+def boot_cell(name, p):
+    m = metadata().get(name) or {}
+    kind = p['kind'] if p else m.get('adapter', 'unknown')
+    primary, cls = boot_primary(m, p)
+    method = boot_method_line(kind, m)
+    fields = [('ISO injection', m.get('injection_state', 'undetermined')), ('Boot validation', m.get('boot_verification', 'Not hardware-verified by static inspection')), ('Confidence', m.get('capability_confidence', 'none')), ('Rationale', m.get('rationale', 'Awaiting scan'))]
+    rows = ''.join(f'<tr><th scope="row">{html.escape(label)}</th><td>{html.escape(value)}</td></tr>' for label, value in fields)
+    evidence = m.get('evidence', [])
+    notes = m.get('inspection_notes', [])
+    if evidence or notes:
+        raw = html.escape('\n'.join(evidence + notes))
+        rows += (f'<tr><th scope="row">Evidence</th><td>{html.escape(evidence_summary(evidence, notes))}'
+                 f'<details class=evidence><summary>Raw evidence</summary><pre>{raw}</pre></details></td></tr>')
+    return (f'<td><span class="badge {cls}">{html.escape(primary)}</span>'
+            f"{('<br><small>' + html.escape(method) + '</small>') if method else ''}"
+            f'<details class=tech><summary>Technical details</summary>'
+            f'<table class="boot-method"><caption>Boot method and detection evidence</caption><tbody>{rows}</tbody></table></details></td>')
+
+def kick_scan(filename):
+    with LOCK:
+        if TASKS.get(filename,{}).get('state')=='working': return
+        TASKS[filename]={'state':'working','message':'Queued scan'}
+    threading.Thread(target=scan_worker,args=(filename,),daemon=True).start()
+
+def docker_logs(host=None, tail=100, limit=16000):
+    """Read this container's own json-file log (newest first) without the Docker socket."""
+    host = host or os.uname().nodename
+    try:
+        candidates = list(DOCKER_LOG_DIR.glob(host + '*/*-json.log'))
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    try:
+        path = max(candidates, key=lambda item: item.stat().st_mtime)
+        with path.open('rb') as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 262144))
+            if size > 262144:
+                handle.readline()
+            raw = handle.read().decode('utf-8', 'replace')
+    except OSError:
+        return None
+    lines = []
+    for line in raw.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        text = str(entry.get('log', '')).rstrip('\n')
+        lines.append(text)
+    return '\n'.join(reversed(lines[-tail:]))[:limit]
+
+
+def _systemctl(*args):
+    try:
+        return subprocess.run(['systemctl',*args],capture_output=True,text=True)
+    except FileNotFoundError:
+        return None
+
+def service_status():
+    active=_systemctl('is-active','olly-pxe')
+    logs=_systemctl('journalctl','-u','olly-pxe','-n','100','-r','--no-pager','-o','short-iso')
+    status=dict(uptime=open('/proc/uptime').read().split()[0],profiles=len(profiles()),isos=len(iso_names()),library_size=sum((ISOS/name).stat().st_size for name in iso_names()))
+    if active is None:
+        logs_text = docker_logs()
+        status.update(service='active', logs=logs_text if logs_text is not None else 'Container log unavailable; run "docker compose logs -f pxe" on the host.')
+    else:
+        status.update(service=active.stdout.strip(),logs=logs.stdout[:16000] if logs else '')
+    return status
+
+def boot_script(profile):
+    base = f'http://{HOST}:{PORT}'
+    slug = profile['slug']
+    if profile['kind'] == 'generic-iso':
+        return '\n'.join(['#!ipxe', f'sanboot {base}/isos/{quote(profile["filename"])} || goto failed', ':failed', 'shell', ''])
+    if profile['kind'] == 'linux-casper':
+        args = profile.get('args', f"boot=casper ip=dhcp iso-url={base}/isos/{quote(profile['filename'])} ---")
+        return '\n'.join(['#!ipxe',f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',f'initrd {base}/bootfiles/{slug}/initrd || goto failed','boot || goto failed',':failed','shell',''])
+    if profile['kind'] == 'clonezilla-live':
+        args = profile['args']
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+    if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
+        return '\n'.join(['#!ipxe',f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed',f'initrd {base}/bootfiles/{slug}/initrd || goto failed',f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed','boot || goto failed',':failed','shell',''])
+    return '\n'.join(['#!ipxe',f'kernel {base}/assets/wimboot || goto failed',f'initrd {base}/windows/{slug}/winpeshl.ini winpeshl.ini || goto failed',f'initrd {base}/windows/{slug}/startup.bat startup.bat || goto failed',f'initrd {base}/windows/{slug}/boot/bcd BCD || goto failed',f'initrd {base}/windows/{slug}/boot/boot.sdi boot.sdi || goto failed',f'initrd {base}/windows/{slug}/sources/boot.wim boot.wim || goto failed','boot || goto failed',':failed','shell',''])
+
+class App(BaseHTTPRequestHandler):
+    server_version = 'OllyPXE/1.0'
+    def version_string(self): return 'OllyPXE'
+    def log_message(self, format, *args): pass
+    def end_headers(self):
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        super().end_headers()
+    def session(self):
+        cookies = self.headers.get('Cookie', '')
+        token = next((part.strip()[5:] for part in cookies.split(';') if part.strip().startswith('olly=')), '')
+        with LOCK:
+            item = SESSIONS.get(token)
+            if item and item['expires'] > time.time(): return token, item
+            SESSIONS.pop(token, None)
+        return None, None
+    def auth(self, browser=False):
+        self.user = authenticate(self.headers.get('Authorization', ''))
+        self.session_token = None
+        if self.user: return True
+        self.session_token, session = self.session()
+        if session:
+            self.user = session['user']
+            self.cookie_auth = True
+            return True
+        self.cookie_auth = False
+        LOG.warning('Authentication failed from %s for %s', self.client_address[0], urlsplit(self.path).path)
+        if browser:
+            self.reply(200, self.login_page(), 'text/html; charset=utf-8')
+        else:
+            self.send_response(401); self.send_header('WWW-Authenticate','Basic realm="OllyPXE"'); self.send_header('Content-Length','0'); self.end_headers()
+        return False
+    def csrf(self, token=''):
+        if not getattr(self, 'cookie_auth', False): return True
+        with LOCK:
+            session = SESSIONS.get(self.session_token, {})
+        if token and hmac.compare_digest(token, session.get('csrf', '')): return True
+        origin = self.headers.get('Origin', '')
+        if origin and origin == ('https' if self.headers.get('X-Forwarded-Proto') == 'https' else 'http') + '://' + self.headers.get('Host', ''): return True
+        self.reply(403, json.dumps({'error':'CSRF validation failed'}), 'application/json')
+        return False
+    def login_page(self, error=''):
+        message = '<p>' + html.escape(error) + '</p>' if error else ''
+        return '<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Sign in · OllyPXE</title><link rel=icon href=/favicon.png type=image/png><style>:root{--bg:#0b1220;--panel:#131c2e;--line:#24324a;--text:#e8eef6;--muted:#8fa0b3;--accent:#4cc2e0;--ink:#04131a}*{box-sizing:border-box}body{min-height:100vh;margin:0;display:grid;place-items:center;padding:1.5rem;font:15px/1.5 system-ui;background:var(--bg);color:var(--text)}main{width:min(100%,25rem);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:2rem;box-shadow:0 1.5rem 4rem #0005}img{width:11rem;max-width:100%;margin-bottom:1.5rem}h1{margin:0;font-size:1.5rem}p{color:var(--muted)}label{display:block;margin-top:1rem}input,button{width:100%;padding:.7rem .8rem;border-radius:7px;font:inherit}input{margin-top:.35rem;background:var(--bg);border:1px solid var(--line);color:var(--text)}button{margin-top:1.5rem;border:0;background:var(--accent);color:var(--ink);font-weight:700;cursor:pointer}:focus-visible{outline:3px solid #7fd8f2;outline-offset:2px}</style><main><img src=/assets/banner.png alt=OllyPXE><h1>Sign in</h1>' + message + '<form method=post action=/login><label>Username<input name=username autocomplete=username required autofocus></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Log in</button></form></main>'
+    def admin(self):
+        if self.user['role'] == 'admin': return True
+        self.reply(403, json.dumps({'error':'Admin role required'}), 'application/json'); return False
+    def reply(self, status, body, mime='text/plain; charset=utf-8'):
+        data = body.encode() if isinstance(body,str) else body
+        self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-store'); self.end_headers()
+        if self.command != 'HEAD': self.wfile.write(data)
+    def file(self, path, mime='application/octet-stream'):
+        if not path.is_file(): self.send_error(404); return
+        size=path.stat().st_size; start=0; end=size-1; status=200
+        header=self.headers.get('Range')
+        if header:
+            match=re.fullmatch(r'bytes=(\d*)-(\d*)',header)
+            if not match: self.send_error(416); return
+            start=int(match.group(1)) if match.group(1) else max(0,size-int(match.group(2)))
+            end=int(match.group(2)) if match.group(1) and match.group(2) else end
+            if start>end or start>=size or end>=size: self.send_error(416); return
+            status=206
+        self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(end-start+1)); self.send_header('Accept-Ranges','bytes')
+        if status==206: self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
+        self.end_headers()
+        if self.command=='HEAD': return
+        with path.open('rb') as source:
+            source.seek(start); remaining=end-start+1
+            try:
+                while remaining:
+                    chunk=source.read(min(1024*1024,remaining))
+                    if not chunk: break
+                    self.wfile.write(chunk); remaining-=len(chunk)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                pass
+    def do_HEAD(self): self.do_GET()
+    def do_GET(self):
+        path=unquote(urlsplit(self.path).path)
+        if path=='/healthz': self.reply(200,'ok\n'); return
+        if path=='/boot.ipxe':
+            items=[p for p in profiles() if p.get('enabled')]
+            lines=['#!ipxe',
+                   'colour --basic 0 --rgb 0x101820 0 ||',
+                   'colour --basic 6 --rgb 0x31a6bf 6 ||',
+                   'colour --basic 7 --rgb 0xf6f7f8 7 ||',
+                   'cpair --foreground 7 --background 0 1 ||',
+                   'cpair --foreground 0 --background 6 2 ||',
+                   'cpair --foreground 6 --background 0 3 ||',
+                   ':menu','menu OllyPXE | Boot manager',
+                   'item --gap -- ---------------- LOCAL SYSTEM ----------------',
+                   'item --key l local Boot local HDD / SSD (default)',
+                   'item --gap -- ---------------- ISO INSTALLERS --------------']
+            lines += [f"item iso-{p['slug']} {p['title']}" for p in items]
+            if not items: lines += ['item --gap -- No enabled ISO installers']
+            lines += ['item --gap -- ----------------------------------------------',
+                      'item --key f firmware Return to firmware',
+                      'item --gap -- Up/Down: select   Enter: boot   L: local disk',
+                      'choose --default local --timeout 5000 selected || goto local',
+                      'iseq ${selected} local && goto local ||',
+                      'iseq ${selected} firmware && goto firmware ||']
+            for p in items:
+                lines += [f'iseq ${{selected}} iso-{p["slug"]} && goto iso-{p["slug"]} ||']
+            lines += ['goto menu',':local','iseq ${platform} efi && goto local-efi ||',
+                      'sanboot --no-describe --drive 0x80 || goto local-failed',
+                      'goto local-failed',':local-efi',
+                      'sanboot --no-describe --drive 0 || goto local-failed',
+                      ':local-failed','echo Local boot failed. Select firmware fallback or an ISO.',
+                      'prompt Press any key to return to menu ||','goto menu',
+                      ':firmware','echo Returning to firmware; network-first boot order may loop.','exit']
+            for p in items:
+                lines += [f':iso-{p["slug"]}',f'chain http://{HOST}:{PORT}/boot/{p["slug"]}.ipxe || goto menu','goto menu']
+            lines += ['']
+            self.reply(200,'\n'.join(lines)); return
+        if path.startswith('/boot/') and path.endswith('.ipxe'):
+            slug=path[6:-5]; p=next((p for p in profiles() if p['slug']==slug and p.get('enabled')),None)
+            self.reply(200,boot_script(p)) if p else self.send_error(404); return
+        if path=='/assets/wimboot': self.file(ASSETS/'wimboot'); return
+        if path=='/assets/logo.png': self.file(Path('/app/assets/logo.png'),'image/png'); return
+        if path=='/assets/banner.png': self.file(Path('/app/assets/banner.png'),'image/png'); return
+        if path=='/favicon.png': self.file(Path(__file__).with_name('assets')/'logo.png','image/png'); return
+        if path.startswith('/isos/'):
+            name=path[6:]; self.file(ISOS/name) if NAME.fullmatch(name) and name.lower().endswith('.iso') else self.send_error(404); return
+        if path.startswith('/bootfiles/'):
+            parts=path.split('/')
+            self.file(BOOT/parts[2]/parts[3]) if len(parts)==4 and NAME.fullmatch(parts[2]) and parts[3] in ('vmlinuz','initrd') else self.send_error(404); return
+        if path.startswith('/live/'):
+            parts = path.split('/')
+            if (len(parts) == 4 and NAME.fullmatch(parts[2]) and parts[3] == 'filesystem.squashfs'
+                    and any(p['slug'] == parts[2] and p['kind'] == 'clonezilla-live' and p.get('enabled') for p in profiles())):
+                target = BOOT/parts[2]/parts[3]
+                if target.resolve().is_relative_to(BOOT.resolve()) and not target.is_symlink():
+                    self.file(target); return
+            self.send_error(404); return
+        if path.startswith('/windows/'):
+            parts=path.split('/')
+            if len(parts)>=4 and NAME.fullmatch(parts[2]) and any(p['slug']==parts[2] and p['kind']=='windows' for p in profiles()):
+                leaf='/'.join(parts[3:]).lower()
+                if leaf=='winpeshl.ini': self.reply(200,'[LaunchApps]\r\n"cmd.exe","/k X:\\Windows\\System32\\startup.bat"\r\n'); return
+                if leaf=='startup.bat':
+                    bat=f'@echo off\r\nwpeinit\r\nwpeutil WaitForNetwork\r\nnet use Z: \\\\{HOST}\\isos\r\nif errorlevel 1 echo Failed to map install share & pause\r\nZ:\\{parts[2]}\\setup.exe\r\nif errorlevel 1 echo Windows Setup failed & pause\r\n'
+                    self.reply(200,bat); return
+                if leaf in ('boot/bcd','boot/boot.sdi','sources/boot.wim'):
+                    self.file(WINDOWS/parts[2]/leaf); return
+            self.send_error(404); return
+        if path=='/api/status':
+            if self.auth(): self.reply(200,json.dumps(dict(isos=iso_names(),library=iso_library(),profiles=profiles(),tasks=TASKS,server=service_status(),auth=dict(username=self.user['username'],role=self.user['role'],bootstrap_active=self.user['bootstrap']))),'application/json')
+            return
+        if path=='/api/users':
+            if self.auth() and self.admin(): self.reply(200,json.dumps(dict(users=list_users(),bootstrap_active=self.user['bootstrap'])),'application/json')
+            return
+        if path=='/':
+            if not self.auth(browser=True): return
+            imported={p['filename']:p for p in profiles()}
+            for name in iso_names():
+                if metadata().get(name, {}).get('scan_version') != SCAN_VERSION: kick_scan(name)
+            rows=[]
+            for name in iso_names():
+                p=imported.get(name); state=(p['kind']+' '+('enabled' if p['enabled'] else 'disabled')) if p else 'not imported'
+                arg=html.escape(json.dumps(name),quote=True); size=(ISOS/name).stat().st_size/1024**3
+                rows.append(f'<tr data-file="{html.escape(name,quote=True)}"><td><strong>{html.escape(name)}</strong><br><small>{size:.2f} GiB</small></td>{meta_cell(name)}{boot_cell(name,p)}<td><span class=rowstate data-file="{html.escape(name,quote=True)}"></span>{html.escape(state)}</td><td class=manage><button onclick="run(\'scan\',{arg})">Scan</button> <button onclick="run(\'import\',{arg})" {"disabled" if p else ""}>Import</button> <button onclick="run(\'unimport\',{arg})" {"" if p else "disabled"}>Un-import</button> <button onclick="run(\'toggle\',{arg})" {"" if p else "disabled"}>{"Disable" if p and p["enabled"] else "Enable"}</button> <button onclick="renameIso({arg})">Rename</button> <button class=delete onclick="run(\'delete\',{arg})">Delete</button></td></tr>')
+            with LOCK: csrf = html.escape(SESSIONS.get(self.session_token, {}).get('csrf', ''), quote=True)
+            page='''<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>OllyPXE</title><link rel=icon href=/favicon.png type=image/png><style>:root{--bg:#0b1220;--panel:#131c2e;--panel2:#0f1726;--line:#24324a;--text:#e8eef6;--muted:#8fa0b3;--accent:#4cc2e0;--accent-ink:#04131a;--ok:#3fbf7f;--warn:#e0b24c;--bad:#e06a5a;--focus:#7fd8f2}*{box-sizing:border-box}html,body{margin:0}body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}a{color:var(--accent)}:focus-visible{outline:3px solid var(--focus);outline-offset:2px}.layout{display:grid;grid-template-columns:15rem 1fr;height:100vh;overflow:hidden}nav{display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line);padding:1.25rem 1rem;position:sticky;top:0;height:100vh;overflow:auto}nav h1{font-size:1.15rem;margin:0 0 1.5rem}nav h1 img{max-width:100%;height:auto;display:block}nav button{display:block;width:100%;text-align:left;background:transparent;color:var(--text);border:0;border-radius:6px;padding:.6rem .8rem;margin:.15rem 0;cursor:pointer;font-size:.95rem}nav button:hover{background:#1b2740}nav button.active{background:var(--accent);color:var(--accent-ink);font-weight:600}nav .account{margin-top:auto;padding-top:1rem;border-top:1px solid var(--line)}nav .account span,nav .account small{display:block;padding:.1rem .8rem}nav .account small{color:var(--muted);text-transform:capitalize}nav .account form{margin:0}main{padding:1.5rem 2rem;min-width:0;overflow:auto}.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1.25rem 1.5rem;margin:0 0 1rem}h1,h2,h3{margin-top:0}h2{font-size:1.2rem}#message{padding:.7rem .9rem;border-radius:8px;background:var(--panel2);border:1px solid var(--line);margin-bottom:1rem;white-space:pre-wrap}#message:empty{display:none}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.8rem}.metric{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:.9rem 1rem}.metric span{display:block;color:var(--muted);font-size:.85rem}.metric b{display:block;font-size:1.6rem;color:var(--accent);font-weight:600}.tablewrap{overflow-x:auto}.rowstate{display:block;color:var(--warn);font-size:.85rem}.rowstate:empty{display:none}.rowstate.working{color:var(--accent)}table{width:100%;border-collapse:collapse}td,th{padding:.65rem .7rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}td small{color:var(--muted)}.sub{color:var(--muted);font-weight:400}.tag{font-size:.72rem;background:var(--panel2);border:1px solid var(--line);color:var(--warn);padding:.1rem .4rem;border-radius:999px;white-space:nowrap}.badge{display:inline-block;padding:.25rem .6rem;border-radius:999px;font-size:.85rem;font-weight:600;white-space:nowrap}.badge.ok{background:#123522;color:#6fe3a5;border:1px solid #2a6a45}.badge.warn{background:#33290f;color:#f0c96a;border:1px solid #6a5a2a}.badge.bad{background:#331312;color:#f09285;border:1px solid #6a2a24}.badge.neutral{background:#1b2740;color:var(--muted);border:1px solid var(--line)}button{background:var(--accent);color:var(--accent-ink);border:0;border-radius:6px;padding:.5rem .75rem;cursor:pointer;font-weight:600;font-size:.9rem}.service-actions{display:flex;gap:.5rem;align-items:center;margin:1rem 0}.service-actions button{width:2.5rem;height:2.5rem;padding:0;font-size:1.1rem}.service-actions [hidden]{display:none}button:hover{filter:brightness(1.08)}button.delete{background:var(--bad);color:#1a0503}button:disabled{opacity:.4;cursor:not-allowed}td.manage{white-space:nowrap}input[type=file]{color:var(--muted);padding:.5rem 0}progress{vertical-align:middle;width:14rem;accent-color:var(--accent)}pre{white-space:pre-wrap;margin:0}#serverLog{height:60vh;max-height:60vh;overflow:auto;background:var(--panel2);padding:1rem;border-radius:8px;font-size:.85rem;color:#c8d6e5}details.tech{margin-top:.4rem}details.tech summary{cursor:pointer;color:var(--muted);font-size:.85rem}details.tech table{margin-top:.5rem;font-size:.85rem;background:var(--panel2)}.unknown{color:var(--muted)}.warn{color:var(--warn)}.page{display:none}.page.active{display:block}@media(max-width:760px){.layout{display:block;height:auto;overflow:visible}nav{height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}nav button{display:inline-block;width:auto;margin:.15rem .25rem .15rem 0}main{padding:1rem;height:auto;overflow:visible}}</style><div class=layout><nav aria-label=Main><h1><img src=/assets/logo.png alt="OllyPXE"></h1><button data-page=status class=active onclick="showPage('status')">Status</button><button data-page=library onclick="showPage('library')">ISO library</button><button data-page=upload onclick="showPage('upload')">Upload ISO</button><button data-page=users onclick="showPage('users')">Users</button><div class=account><span id=accountName>Signed in</span><small id=accountRole></small><button data-page=account onclick="showPage('account')">My account</button><form method=post action=/logout><button>Log out</button></form></div></nav><main><pre id=message role=alert aria-live=polite></pre><section id=status class="page active card"><div class=metrics><div class=metric><span>Service</span><b id=serviceState>Loading...</b></div><div class=metric><span>ISO library</span><b id=isoCount>–</b></div><div class=metric><span>Library size</span><b id=librarySize>–</b></div><div class=metric><span>Boot entries</span><b id=profileCount>–</b></div><div class=metric><span>Host uptime</span><b id=uptime>–</b></div></div><div class=service-actions><button id=playButton onclick="service('start')" aria-label="Start service" title="Start service" hidden>▶</button><button onclick="service('restart')" aria-label="Restart service" title="Restart service">↻</button><button class=delete onclick="service('stop')" aria-label="Stop service" title="Stop service">■</button></div><h2>Service log <small>Newest first</small></h2><pre id=serverLog>Loading...</pre></section><section id=library class="page card"><h2>ISO library</h2><p>OS and version are detected from ISO contents (e.g. .disk/info, .treeinfo, os-release, arch/version, .alpine-release, the ISO9660 volume label, Windows image XML). A release read only from the ISO filename is shown with a <span class=tag>filename hint</span> tag and never affects booting.</p><div class=tablewrap><table><tr><th>ISO</th><th>Detected OS</th><th>Boot method</th><th>Status</th><th>Manage</th></tr>'''+''.join(rows)+'''</table></div></section><section id=upload class="page card"><h2>Upload ISO</h2><p>Upload an ISO or paste a direct http(s) link, then Import it from the ISO library once scanned. Known layouts get a tailored boot route; anything else boots directly over the network.</p><input id=file type=file accept=".iso"><button id=uploadButton onclick="uploadIso()">Upload ISO</button><p><input id=url type=url placeholder="https://host/path/image.iso" size=44> <button id=fetchButton onclick="fetchUrl()">Fetch from URL</button></p><p><progress id=progress max=100 value=0></progress> <strong id=uploadState>Choose an ISO to upload.</strong></p></section><section id=users class="page card"><h2>Users</h2><p id=bootstrapNotice></p><form onsubmit="createUser(event)"><p><label>Username <input id=newUsername required pattern="[A-Za-z0-9._-]{3,64}" autocomplete=username></label></p><p><label>Password <input id=newPassword type=password required minlength=12 maxlength=256 autocomplete=new-password></label></p><p><label>Role <select id=newRole><option value=admin>Admin</option><option value=user>Read-only user</option></select></label></p><button>Create user</button></form><div class=tablewrap><table><tr><th>User</th><th>Role</th><th>Status</th><th>Created</th><th>Manage</th></tr><tbody id=userRows></tbody></table></div></section><section id=account class="page card"><h2>My account</h2><p>Signed in as <strong id=accountUsername></strong> <span id=accountRolePage></span></p><form onsubmit="changeOwnPassword(event)"><p><label>Current password <input id=currentPassword type=password required autocomplete=current-password></label></p><p><label>New password <input id=ownNewPassword type=password required minlength=12 maxlength=256 autocomplete=new-password></label></p><p><label>Confirm new password <input id=confirmPassword type=password required minlength=12 maxlength=256 autocomplete=new-password></label></p><button>Change password</button></form></section></main></div><script>const uploadState=document.getElementById('uploadState'),serviceState=document.getElementById('serviceState'),isoCount=document.getElementById('isoCount'),profileCount=document.getElementById('profileCount'),uptime=document.getElementById('uptime'),log=document.getElementById('serverLog');const message=document.getElementById('message'),fileInput=document.getElementById('file'),progress=document.getElementById('progress'),uploadButton=document.getElementById('uploadButton'),playButton=document.getElementById('playButton');let wasWorking=false,uploading=false,polling=false,pollTimer;function route(){const pages=['status','library','upload','users','account'];let page=location.hash.slice(1);if(!pages.includes(page)){page='status';history.replaceState(null,'','#status')}document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===page));document.querySelectorAll('nav button').forEach(x=>{x.classList.toggle('active',x.dataset.page===page);if(x.dataset.page===page)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current')});if(page==='users')users()}function showPage(page){location.hash=page;route()}window.addEventListener('hashchange',route);route();async function service(action){try{const r=await fetch('/api/service/'+action,{method:'POST',signal:AbortSignal.timeout(10000)});message.textContent=r.ok?'Service '+action+' requested.':await r.text()}catch(e){message.textContent='Service request failed: '+e.message}await pollStatus()}async function run(action,filename,extra={}){if(action==='delete'&&!confirm('Delete '+filename+' and extracted boot files?'))return;setRowBusy(filename,true);message.textContent=action+' '+filename+'...';try{const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename,...extra}),signal:AbortSignal.timeout(10000)});const t=await r.text();message.textContent=r.ok?action+' '+filename+' requested.':t;if(r.ok&&!['import','scan'].includes(action)&&!uploading)location.reload();if(r.ok&&['import','scan'].includes(action))wasWorking=true;else if(!r.ok)setRowBusy(filename,false)}catch(e){message.textContent='Request failed: '+e.message;setRowBusy(filename,false)}await pollStatus()}function setRowBusy(filename,busy){document.querySelectorAll('[data-file="'+filename+'"] button').forEach(b=>{b.disabled=busy})}function renameIso(filename){const newName=prompt('New ISO filename:',filename);if(newName&&newName!==filename)run('rename',filename,{new_name:newName})}function uploadIso(){if(uploading)return;const f=fileInput.files[0];if(!f||!f.name.toLowerCase().endsWith('.iso')){message.textContent='Choose an ISO';return}uploading=true;uploadButton.disabled=true;uploadState.textContent=`Uploading ${f.name}...`;progress.value=0;const x=new XMLHttpRequest();x.open('PUT','/api/isos/'+encodeURIComponent(f.name));x.upload.onprogress=e=>{if(e.lengthComputable){const n=Math.round(e.loaded/e.total*100);progress.value=n;uploadState.textContent=`Uploading ${f.name}: ${n}%`}};x.onerror=x.onabort=()=>{uploading=false;uploadButton.disabled=false;uploadState.textContent='Upload failed. Retry when connected.';message.textContent=uploadState.textContent};x.onload=()=>{uploading=false;uploadButton.disabled=false;uploadState.textContent=x.status===201?'Upload complete. Inspecting...':`Upload failed (${x.status})`;message.textContent=x.responseText;if(x.status===201)location.reload()};x.send(f)}function fetchUrl(){const url=(document.getElementById('url').value||'').trim();if(!url){message.textContent='Paste an ISO URL';return}const b=document.getElementById('fetchButton');b.disabled=true;message.textContent='Fetching '+url+'...';fetch('/api/fetch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})}).then(async r=>{const t=await r.text();if(r.ok){message.textContent='Fetch complete. Scanning...';location.reload()}else{message.textContent=t;b.disabled=false}}).catch(e=>{message.textContent='Fetch failed: '+e.message;b.disabled=false}).finally(()=>pollStatus())}function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}async function users(){try{const r=await fetch('/api/users',{signal:AbortSignal.timeout(10000)}),j=await r.json();if(!r.ok)throw new Error(j.error||'HTTP '+r.status);document.getElementById('bootstrapNotice').textContent=j.bootstrap_active?'Create first local admin. Environment bootstrap account is disabled after this. Sign in again with new account.':'Environment bootstrap account disabled.';document.getElementById('userRows').innerHTML=(j.users||[]).map(u=>`<tr><td>${esc(u.username)}</td><td>${u.role}${u.bootstrap?' (environment)':''}</td><td>${u.enabled?'Enabled':'Disabled'}</td><td>${u.created_at?new Date(u.created_at*1000).toLocaleString():'Environment'}</td><td>${u.bootstrap?'Disable by creating first local admin.':`<button onclick="resetPassword('${esc(u.username)}')">Password</button> <button onclick="setUser('${esc(u.username)}',${!u.enabled})">${u.enabled?'Disable':'Enable'}</button> <button class=delete onclick="deleteUser('${esc(u.username)}')">Delete</button>`}</td></tr>`).join('')}catch(e){message.textContent='User refresh failed: '+e.message}}async function userRequest(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)}),t=await r.text();if(!r.ok)throw new Error(t);return t}async function changeOwnPassword(e){e.preventDefault();const current_password=document.getElementById('currentPassword').value,new_password=document.getElementById('ownNewPassword').value,confirm_password=document.getElementById('confirmPassword').value;if(new_password!==confirm_password){message.textContent='New passwords do not match';return}try{await userRequest('/api/account/password',{current_password,new_password,confirm_password});e.target.reset();message.textContent='Password changed.'}catch(e){message.textContent='Password change failed: '+e.message}}async function createUser(e){e.preventDefault();try{await userRequest('/api/users',{username:document.getElementById('newUsername').value,password:document.getElementById('newPassword').value,role:document.getElementById('newRole').value});message.textContent='User created. Sign in again with new account if bootstrap was disabled.';location.reload()}catch(e){message.textContent='Create user failed: '+e.message}}async function resetPassword(username){const password=prompt('New password for '+username);if(!password)return;try{await userRequest('/api/users/'+encodeURIComponent(username)+'/password',{password});message.textContent='Password updated.'}catch(e){message.textContent='Password update failed: '+e.message}}async function setUser(username,enabled){try{await userRequest('/api/users/'+encodeURIComponent(username)+'/enabled',{enabled});await users()}catch(e){message.textContent='User update failed: '+e.message}}async function deleteUser(username){if(!confirm('Delete '+username+'?'))return;try{await userRequest('/api/users/'+encodeURIComponent(username)+'/delete',{});await users()}catch(e){message.textContent='Delete user failed: '+e.message}}async function pollStatus(){if(polling)return;clearTimeout(pollTimer);polling=true;let working=false;try{const r=await fetch('/api/status',{signal:AbortSignal.timeout(10000)});if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json(),tasks=Object.entries(j.tasks),s=j.server,a=j.auth||{};document.getElementById('accountName').textContent=a.username||'Signed in';document.getElementById('accountRole').textContent=a.role||'';document.getElementById('accountUsername').textContent=a.username||'';document.getElementById('accountRolePage').textContent=a.role?'('+a.role+')':'';document.querySelectorAll('.rowstate').forEach(el=>{const t=j.tasks[el.dataset.file];el.textContent=t&&t.state==='working'?`${t.progress||0}%: ${t.message}`:'';el.classList.toggle('working',!!t&&t.state==='working')});serviceState.textContent=s.service;playButton.hidden=s.service==='active';isoCount.textContent=s.isos;const size=Number(s.library_size);librarySize.textContent=!Number.isFinite(size)||size<0?'–':size<1024?`${size} B`:size<1024**2?`${(size/1024).toFixed(2)} KiB`:size<1024**3?`${(size/1024**2).toFixed(2)} MiB`:`${(size/1024**3).toFixed(2)} GiB`;profileCount.textContent=s.profiles;uptime.textContent=`${Math.floor(s.uptime/3600)}h`;log.textContent=s.logs||'No service log entries.';log.scrollTop=0;working=tasks.some(([,t])=>t.state==='working');if(wasWorking&&!working&&!uploading)location.reload();wasWorking=working||(wasWorking&&uploading)}catch(e){serviceState.textContent='Unavailable';log.textContent='Status refresh failed: '+e.message}finally{polling=false;pollTimer=setTimeout(pollStatus,working?1500:5000)}}pollStatus()</script>'''
+            if getattr(self, 'cookie_auth', False): page=page.replace('<form method=post action=/logout>', f'<form method=post action=/logout><input type=hidden name=csrf value="{csrf}">')
+            self.reply(200,page,'text/html; charset=utf-8'); return
+        self.send_error(404)
+    def do_POST(self):
+        path=urlsplit(self.path).path
+        if path == '/login':
+            length = int(self.headers.get('Content-Length', '0'))
+            if length <= 0 or length > 4096: self.reply(400, self.login_page('Invalid login request'), 'text/html; charset=utf-8'); return
+            form = parse_qs(self.rfile.read(length).decode('utf-8', 'replace'), keep_blank_values=True)
+            username, password = form.get('username', [''])[0], form.get('password', [''])[0]
+            user = authenticate('Basic ' + base64.b64encode((username + ':' + password).encode()).decode())
+            if not user:
+                LOG.warning('Authentication failed from %s for /login', self.client_address[0])
+                self.reply(401, self.login_page('Invalid username or password'), 'text/html; charset=utf-8'); return
+            token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            with LOCK:
+                SESSIONS[token] = {'user': user, 'csrf': csrf, 'expires': time.time() + SESSION_TTL}
+            self.send_response(303); self.send_header('Location', '/'); self.send_header('Set-Cookie', 'olly=' + token + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + str(SESSION_TTL)); self.send_header('Content-Length', '0'); self.end_headers(); return
+        if path == '/logout':
+            if not self.auth(): return
+            length = int(self.headers.get('Content-Length', '0'))
+            if length < 0 or length > 4096: self.send_error(413); return
+            form = parse_qs(self.rfile.read(length).decode('utf-8', 'replace'), keep_blank_values=True) if length else {}
+            if not self.csrf(form.get('csrf', [''])[0]): return
+            with LOCK: SESSIONS.pop(self.session_token, None)
+            self.send_response(303); self.send_header('Location', '/'); self.send_header('Set-Cookie', 'olly=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); self.send_header('Content-Length', '0'); self.end_headers(); return
+        if path == '/api/account/password':
+            if not self.auth() or not self.csrf(): return
+            length = int(self.headers.get('Content-Length', '0'))
+            if length <= 0 or length > 4096: self.send_error(413); return
+            try:
+                body = json.loads(self.rfile.read(length))
+                if body.get('new_password') != body.get('confirm_password'): raise ValueError('New passwords do not match')
+                if not valid_password(body.get('new_password')): raise ValueError('Password must be 12-256 bytes')
+                change_own_password(self.user['username'], body.get('current_password'), body['new_password'])
+                event('Account password changed', self.user['username'])
+                self.reply(200, json.dumps({'username': self.user['username']}), 'application/json')
+            except (ValueError, KeyError, TypeError) as exc:
+                self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
+            return
+        if not self.auth() or not self.admin() or not self.csrf(): return
+        if path=='/api/users':
+            length=int(self.headers.get('Content-Length','0'))
+            if length<=0 or length>4096: self.send_error(413); return
+            try:
+                body=json.loads(self.rfile.read(length)); create_user(body.get('username'), body.get('password'), body.get('role', 'user'), self.user['bootstrap']); event('User created', body['username']); self.reply(201,json.dumps({'username':body['username']}),'application/json')
+            except (ValueError, KeyError) as exc:
+                self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+            return
+        match=re.fullmatch(r'/api/users/([A-Za-z0-9._-]{3,64})/(password|enabled|delete)', path)
+        if match:
+            username, action=match.groups(); length=int(self.headers.get('Content-Length','0'))
+            if length<0 or length>4096: self.send_error(413); return
+            try:
+                body=json.loads(self.rfile.read(length)) if length else {}
+                if action=='password': change_password(username, body.get('password'))
+                elif action=='enabled':
+                    if not isinstance(body.get('enabled'), bool): raise ValueError('enabled must be boolean')
+                    set_user_enabled(username, body['enabled'])
+                else: delete_user(username)
+                event('Admin user ' + action, username); self.reply(200,json.dumps({'username':username,'action':action}),'application/json')
+            except (ValueError, KeyError) as exc:
+                self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+            return
+        if path.startswith('/api/service/'):
+            action=path.rsplit('/',1)[1]
+            if action not in ('start','stop','restart'): self.send_error(404); return
+            result=_systemctl('--no-block',action,'olly-pxe')
+            if result is None: self.reply(501,json.dumps({'error':'Service control unavailable (container has no systemd)'}),'application/json')
+            elif result.returncode: self.reply(500,json.dumps({'error':result.stderr[-300:]}),'application/json')
+            else:
+                event(f'Service {action} requested')
+                self.reply(202,json.dumps({'action':action}),'application/json')
+            return
+        if path=='/api/fetch':
+            length=int(self.headers.get('Content-Length','0'))
+            if length>4096: self.send_error(413); return
+            try:
+                body=json.loads(self.rfile.read(length))
+                name=fetch_url(str(body.get('url','')).strip(), body.get('filename') or None)
+                self.reply(201,json.dumps({'filename':name}),'application/json')
+            except (ValueError,KeyError) as exc:
+                event('URL fetch failed: ' + str(exc)[:200]); self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+            except Exception as exc:
+                event('URL fetch failed: ' + str(exc)[:200]); self.reply(502,json.dumps({'error':str(exc)[:200]}),'application/json')
+            return
+        if path not in ('/api/import','/api/unimport','/api/toggle','/api/delete','/api/rename','/api/scan'): self.send_error(404); return
+        length=int(self.headers.get('Content-Length','0'))
+        if length>4096: self.send_error(413); return
+        try:
+            body=json.loads(self.rfile.read(length)); filename=body['filename']
+            if filename not in iso_names(): raise ValueError('Unknown ISO')
+            if path=='/api/import':
+                with LOCK:
+                    if TASKS.get(filename,{}).get('state')=='working': raise ValueError('Import already running')
+                    TASKS[filename]={'state':'working'}
+                threading.Thread(target=import_worker,args=(filename,),daemon=True).start()
+                self.reply(202,json.dumps(TASKS[filename]),'application/json')
+            elif path=='/api/scan':
+                event('Scan requested', filename); kick_scan(filename); self.reply(202,json.dumps(TASKS[filename]),'application/json')
+            elif path=='/api/toggle':
+                with LOCK:
+                    items=profiles(); p=next((p for p in items if p['filename']==filename),None)
+                    if not p: raise ValueError('ISO not imported')
+                    p['enabled']=not p['enabled']; save(items)
+                event('Boot entry ' + ('enabled' if p['enabled'] else 'disabled'), filename)
+                self.reply(200,json.dumps(p),'application/json')
+            elif path=='/api/unimport':
+                unimport_iso(filename); self.reply(200,json.dumps({'unimported':filename}),'application/json')
+            elif path=='/api/delete':
+                remove_iso(filename); self.reply(200,json.dumps({'deleted':filename}),'application/json')
+            else:
+                rename_iso(filename,body.get('new_name','')); self.reply(200,json.dumps({'renamed':filename}),'application/json')
+        except (ValueError,KeyError) as exc:
+            event('Request ' + path + ' failed: ' + str(exc)[:200])
+            self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+    def do_PUT(self):
+        if not self.auth() or not self.admin() or not self.csrf(): return
+        path=unquote(urlsplit(self.path).path)
+        name=path[10:] if path.startswith('/api/isos/') else ''
+        if not NAME.fullmatch(name) or not name.lower().endswith('.iso'): self.send_error(400); return
+        length=int(self.headers.get('Content-Length','0'))
+        if length<=0 or length>30*1024**3: self.send_error(413); return
+        target=ISOS/name
+        if target.exists(): self.send_error(409); return
+        temp=ISOS/(name+'.uploading')
+        with temp.open('wb') as out:
+            remaining=length
+            while remaining:
+                chunk=self.rfile.read(min(1024*1024,remaining))
+                if not chunk: break
+                out.write(chunk); remaining-=len(chunk)
+        if remaining: temp.unlink(); self.send_error(400,'Incomplete upload'); return
+        temp.replace(target); event('Upload complete', name); kick_scan(name); self.reply(201,json.dumps({'filename':name}),'application/json')
+
+if __name__=='__main__':
+    ROOT.mkdir(parents=True,exist_ok=True); ISOS.mkdir(parents=True,exist_ok=True)
+    for name in iso_names():
+        if metadata().get(name, {}).get('scan_version') != SCAN_VERSION: kick_scan(name)
+    ThreadingHTTPServer(('0.0.0.0',PORT),App).serve_forever()
