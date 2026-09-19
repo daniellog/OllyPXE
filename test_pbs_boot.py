@@ -4,6 +4,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.request import urlopen
+import urllib.request
 
 import olly_pxe as pxe
 
@@ -77,6 +78,30 @@ class BootTests(unittest.TestCase):
         self.assertIn('drvload', fetch(True))
         self.assertIn('wpeutil InitializeNetwork', fetch(True))
         self.assertNotIn('drvload', fetch(False))
+
+    def test_driver_upload_and_delete(self):
+        import io, zipfile, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            drivers = Path(directory)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w') as zf:
+                zf.writestr('pkg/mydrv.inf', '[Version]\n')
+                zf.writestr('pkg/mydrv.sys', 'x')
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
+                thread.start()
+                try:
+                    base = f'http://127.0.0.1:{server.server_port}'
+                    req = urllib.request.Request(base + '/api/drivers/mydrv.zip', data=buf.getvalue(), method='PUT')
+                    self.assertEqual(urlopen(req).status, 201)
+                    self.assertTrue((drivers / 'mydrv' / 'pkg' / 'mydrv.inf').is_file())
+                    req = urllib.request.Request(base + '/api/drivers/mydrv/delete', data=b'', method='POST')
+                    self.assertEqual(urlopen(req).status, 200)
+                    self.assertFalse((drivers / 'mydrv').exists())
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
 
     def test_security_headers_sent(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
