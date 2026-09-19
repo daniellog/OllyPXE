@@ -9,6 +9,7 @@ RUN apt-get update \
         util-linux \
         dnsmasq \
         samba \
+        wimtools \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

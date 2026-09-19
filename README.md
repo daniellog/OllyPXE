@@ -180,6 +180,13 @@ registers it for `generic-iso`). Once imported, **Import** is disabled and
 and its scan metadata in the library. **Disable** keeps the profile but hides it
 from the boot menu; **Delete** removes the ISO file as well.
 
+For Windows images, tick **Inject Windows drivers** before **Import** to add
+drivers (virtio NIC/storage) into `boot.wim` so WinPE can reach the install
+share over a non-e1000 NIC. Drivers are taken from `/var/lib/olly-pxe/drivers/`
+(one folder per package, containing its `.inf`/`.sys`/`.cat`); the virtio
+packages are auto-extracted from the `virtio-win` ISO in the library on first
+use. Add any other driver package there and it is injected too.
+
 The **Upload ISO** page takes a local ISO file, or a direct **http(s) URL** to
 download one server-side (the filename is taken from the URL path and the same
 size cap applies). Fetched ISOs appear in the library and are scanned

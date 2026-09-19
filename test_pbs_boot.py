@@ -57,10 +57,26 @@ class BootTests(unittest.TestCase):
                 finally:
                     server.shutdown(); thread.join(); server.server_close()
         self.assertNotIn('Imported ISOs', page)
-        self.assertIn("run('import',&quot;x.iso&quot;)\" disabled>Import", page)
+        self.assertIn("run('import',&quot;x.iso&quot;,{inject_drivers:document.getElementById('injectDrivers').checked})\" disabled>Import", page)
         self.assertIn("run('unimport',&quot;x.iso&quot;)\" >Un-import", page)
-        self.assertIn("run('import',&quot;y.iso&quot;)\" >Import", page)
+        self.assertIn("run('import',&quot;y.iso&quot;,{inject_drivers:document.getElementById('injectDrivers').checked})\" >Import", page)
         self.assertIn("run('unimport',&quot;y.iso&quot;)\" disabled>Un-import", page)
+
+    def test_windows_driver_injection_startup_bat(self):
+        def fetch(inject):
+            profile = dict(kind='windows', slug='win', filename='win.iso', title='Win', enabled=True)
+            if inject: profile['inject_drivers'] = True
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'profiles', return_value=[profile]):
+                thread.start()
+                try:
+                    return urlopen(f'http://127.0.0.1:{server.server_port}/windows/win/startup.bat').read().decode()
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
+        self.assertIn('drvload', fetch(True))
+        self.assertIn('wpeutil InitializeNetwork', fetch(True))
+        self.assertNotIn('drvload', fetch(False))
 
     def test_security_headers_sent(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
