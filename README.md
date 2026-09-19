@@ -150,10 +150,18 @@ scp build/undionly.kpxe build/ipxe.efi root@192.0.2.53:/var/lib/olly-pxe/tftp/
 ```
 
 `build-ipxe.sh` embeds `embed.ipxe` and re-enables `CONSOLE_FRAMEBUFFER` for
-the BIOS build (iPXE disables it for BIOS by default). Without that, the
-`console --picture` background/logo in `boot.ipxe` silently does nothing on
-legacy BIOS clients. Rebuild only when `embed.ipxe` or the boot menu's
-graphical requirements change.
+the BIOS build (iPXE disables it for BIOS by default).
+
+The background/logo in `boot.ipxe` is drawn with `console --picture`, which
+needs a framebuffer console:
+
+- **UEFI** (`ipxe.efi`) uses the GOP framebuffer and shows the full menu with
+  the logo top-centre.
+- **Legacy BIOS** (`undionly.kpxe`) uses VESA VBE, which does not reliably
+  leave text mode in QEMU/Proxmox VMs, so BIOS clients fall back to a
+  text-only menu (no logo). Test the graphical menu with a UEFI (OVMF) VM.
+
+Rebuild only when `embed.ipxe` or the boot menu's graphical requirements change.
 
 ## Operating the service
 
