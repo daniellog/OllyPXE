@@ -83,6 +83,13 @@ class BootTests(unittest.TestCase):
             try:
                 base = f'http://127.0.0.1:{server.server_port}'
                 menu = urlopen(base + '/boot.ipxe').read().decode()
+                self.assertIn(f'console --picture http://{pxe.HOST}:{pxe.PORT}/assets/menu.png --top 452 --bottom 24 ||', menu)
+                self.assertIn('colour --basic 0 --rgb 0x0b1220 0 ||', menu)
+                self.assertIn('colour --basic 6 --rgb 0x4cc2e0 6 ||', menu)
+                self.assertIn('cpair --foreground 0 --background 6 2 ||', menu)
+                image = urlopen(base + '/assets/menu.png')
+                self.assertEqual(image.headers.get('Content-Type'), 'image/png')
+                self.assertTrue(image.read(8).startswith(b'\x89PNG'))
                 self.assertIn('choose --default local --timeout 5000 selected', menu)
                 self.assertIn('item iso-pbs PBS', menu)
                 self.assertIn(f'chain http://{pxe.HOST}:{pxe.PORT}/boot/pbs.ipxe || goto menu', menu)

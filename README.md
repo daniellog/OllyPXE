@@ -74,8 +74,11 @@ On the Proxmox node those LXC paths are bind mounts of
 `source:` paths must be the *LXC* paths, not the `/Tank` paths, because the
 Docker daemon lives inside the LXC and cannot see the node's filesystem.
 
-Brand assets (`assets/logo.png`, `assets/banner.png`) are baked into the image
-by `Dockerfile` and served under `/assets/logo.png` and `/assets/banner.png`.
+Brand assets (`assets/logo.png`, `assets/banner.png`, `assets/menu.png`) are
+baked into the image by `Dockerfile` and served under `/assets/logo.png`,
+`/assets/banner.png` and `/assets/menu.png`. `menu.png` is the iPXE console
+background: logo top-centre on the web UI palette (`--bg #0b1220`,
+`--accent #4cc2e0`), with the text area below it.
 User-uploaded runtime assets (e.g. `wimboot`) still live in the host data
 directory under `/var/lib/olly-pxe/assets/`.
 
@@ -225,7 +228,7 @@ docker-compose.yml pxe + tftp + smb stack
 dnsmasq-pxe.conf   TFTP-only dnsmasq config (no DHCP/DNS)
 smb-pxe.conf       guest, read-only Samba share of Windows media
 embed.ipxe         source of the script embedded in the iPXE binaries
-assets/            brand assets baked into the image (logo, banner)
+assets/            brand assets baked into the image (logo, banner, menu bg)
 .env.example       documented configuration template
 test_metadata.py   ISO detection/adapter unit tests
 test_pbs_boot.py   boot-script and HTTP route tests

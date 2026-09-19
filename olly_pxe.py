@@ -1221,21 +1221,29 @@ class App(BaseHTTPRequestHandler):
         if path=='/boot.ipxe':
             items=[p for p in profiles() if p.get('enabled')]
             lines=['#!ipxe',
-                   'colour --basic 0 --rgb 0x101820 0 ||',
-                   'colour --basic 6 --rgb 0x31a6bf 6 ||',
-                   'colour --basic 7 --rgb 0xf6f7f8 7 ||',
+                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --top 452 --bottom 24 ||',
+                   'colour --basic 0 --rgb 0x0b1220 0 ||',
+                   'colour --basic 1 --rgb 0xe06a5a 1 ||',
+                   'colour --basic 7 --rgb 0x8fa0b3 5 ||',
+                   'colour --basic 6 --rgb 0x4cc2e0 6 ||',
+                   'colour --basic 7 --rgb 0xe8eef6 7 ||',
+                   'cpair --foreground 7 --background 0 0 ||',
                    'cpair --foreground 7 --background 0 1 ||',
                    'cpair --foreground 0 --background 6 2 ||',
-                   'cpair --foreground 6 --background 0 3 ||',
-                   ':menu','menu OllyPXE | Boot manager',
-                   'item --gap -- ---------------- LOCAL SYSTEM ----------------',
+                   'cpair --foreground 5 --background 0 3 ||',
+                   'cpair --foreground 0 --background 6 4 ||',
+                   'cpair --foreground 7 --background 1 5 ||',
+                   'cpair --foreground 6 --background 0 6 ||',
+                   'cpair --foreground 0 --background 6 7 ||',
+                   ':menu','menu',
+                   'item --gap -- Local system',
                    'item --key l local Boot local HDD / SSD (default)',
-                   'item --gap -- ---------------- ISO INSTALLERS --------------']
+                   'item --gap -- ISO installers']
             lines += [f"item iso-{p['slug']} {p['title']}" for p in items]
             if not items: lines += ['item --gap -- No enabled ISO installers']
-            lines += ['item --gap -- ----------------------------------------------',
+            lines += ['item --gap --',
                       'item --key f firmware Return to firmware',
-                      'item --gap -- Up/Down: select   Enter: boot   L: local disk',
+                      'item --gap -- Up/Down: select   Enter: boot   L: local disk   F: firmware',
                       'choose --default local --timeout 5000 selected || goto local',
                       'iseq ${selected} local && goto local ||',
                       'iseq ${selected} firmware && goto firmware ||']
@@ -1258,6 +1266,7 @@ class App(BaseHTTPRequestHandler):
         if path=='/assets/wimboot': self.file(ASSETS/'wimboot'); return
         if path=='/assets/logo.png': self.file(Path('/app/assets/logo.png'),'image/png'); return
         if path=='/assets/banner.png': self.file(Path('/app/assets/banner.png'),'image/png'); return
+        if path=='/assets/menu.png': self.file(Path(__file__).with_name('assets')/'menu.png','image/png'); return
         if path=='/favicon.png': self.file(Path(__file__).with_name('assets')/'logo.png','image/png'); return
         if path.startswith('/isos/'):
             name=path[6:]; self.file(ISOS/name) if NAME.fullmatch(name) and name.lower().endswith('.iso') else self.send_error(404); return
