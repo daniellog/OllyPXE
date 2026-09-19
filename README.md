@@ -138,6 +138,23 @@ The image is built on the host from `Dockerfile`. It is based on
 - `dnsmasq` – TFTP container
 - `samba` – SMB container
 
+### iPXE boot binaries
+
+The TFTP root (`/var/lib/olly-pxe/tftp/`) holds `undionly.kpxe` (BIOS) and
+`ipxe.efi` (x86-64 UEFI). They are not part of the Docker image, so they are
+built separately and copied onto the host:
+
+```bash
+./build-ipxe.sh   # needs git, make, gcc, binutils, perl, liblzma-dev
+scp build/undionly.kpxe build/ipxe.efi root@192.0.2.53:/var/lib/olly-pxe/tftp/
+```
+
+`build-ipxe.sh` embeds `embed.ipxe` and re-enables `CONSOLE_FRAMEBUFFER` for
+the BIOS build (iPXE disables it for BIOS by default). Without that, the
+`console --picture` background/logo in `boot.ipxe` silently does nothing on
+legacy BIOS clients. Rebuild only when `embed.ipxe` or the boot menu's
+graphical requirements change.
+
 ## Operating the service
 
 - Admin UI: `http://192.0.2.53:16001/` (HTTP basic auth).

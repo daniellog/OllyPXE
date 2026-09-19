@@ -1,5 +1,6 @@
 __pycache__/
 backups/
+build/
 *.env
 users.sqlite3
 users.sqlite3-shm
