@@ -1373,12 +1373,21 @@ class App(BaseHTTPRequestHandler):
                    'cpair --foreground 5 --background 0 3 ||',
                    'cpair --foreground 0 --background 6 4 ||',
                    'cpair --foreground 7 --background 1 5 ||',
-                   'cpair --foreground 6 --background 0 6 ||',
-                   'cpair --foreground 0 --background 6 7 ||',
-                   ':menu','menu',
-                   'item --gap -- Local system',
-                   'item --key l local Boot local HDD / SSD (default)',
-                   'item --gap -- ISO installers']
+                    'cpair --foreground 6 --background 0 6 ||',
+                    'cpair --foreground 0 --background 6 7 ||',
+                    ':menu','menu OllyPXE Boot Manager',
+                    'iseq ${platform} efi && goto menu-common ||',
+                    'item --gap --   ____  _ _       _____ __   _____',
+                    'item --gap --  / __ \\| | |     |  __ \\\\ \\ / /  __|',
+                    'item --gap -- | |  | | | |_   _| |__) |\\ V /|  __|',
+                    'item --gap -- | |__| | | | | | |  ___/  > < |  __|',
+                    'item --gap --  \\____/|_|_|\\__, |_|     /_/\\_\\_____|',
+                    'item --gap --             |___/',
+                    'item --gap --',
+                    ':menu-common',
+                    'item --gap -- Local system',
+                    'item --key l local Boot local HDD / SSD (default)',
+                    'item --gap -- ISO installers']
             lines += [f"item iso-{p['slug']} {p['title']}" for p in items]
             if not items: lines += ['item --gap -- No enabled ISO installers']
             lines += ['item --gap --',
