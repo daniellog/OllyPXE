@@ -106,13 +106,19 @@ upgrading the stack never loses data:
 
 | Host path            | Container path        | Contents                                             |
 | -------------------- | --------------------- | ---------------------------------------------------- |
-| data directory       | `/var/lib/olly-pxe`   | `profiles.json`, `metadata.json`, `bootfiles/`, `windows/`, `drivers/`, `assets/`, `tftp/` |
+| data directory       | `/var/lib/olly-pxe`   | `profiles.json`, `settings.json`, `metadata.json`, `bootfiles/`, `windows/`, `drivers/`, `assets/`, `tftp/` |
 | ISO directory        | `/mnt/isos`           | ISO library (uploaded/scanned/managed from the UI)   |
 
 Brand assets (`assets/logo.png`, `assets/banner.png`, `assets/menu.png`) are
 baked into the image and served under `/assets/*`. `menu.png` is the iPXE
 console background (logo top-centre on the web UI palette), with the text area
 below it.
+
+The **Settings** page (admins) edits the boot-menu options stored in
+`settings.json` and served by `/api/settings`: boot timeout (default 60000 ms),
+non-UEFI console resolution (default `1280x800`), colour depth and palette
+colours. UEFI clients always use the native GOP framebuffer; the resolution
+setting is the fallback for legacy BIOS / non-UEFI consoles.
 
 ## Usage
 

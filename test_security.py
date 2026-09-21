@@ -226,6 +226,63 @@ class SecurityTests(unittest.TestCase):
             status, _, _ = self.request('/api/scan', method='POST', headers={'Authorization': header})
             self.assertEqual(status, 403)
 
+    # --- Settings API ---
+
+    def test_settings_get_requires_auth_and_post_requires_admin_csrf(self):
+        status, _, _ = self.request('/api/settings')
+        self.assertEqual(status, 401)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(pxe, 'ROOT', Path(directory)), \
+             mock.patch.object(pxe, 'SETTINGS', Path(directory) / 'settings.json'), \
+             mock.patch.object(pxe, 'AUTH_DB', Path(directory) / 'users.sqlite3'):
+            pxe.create_user('olly-admin', 'local-admin-password')
+            pxe.create_user('read-only', 'read-only-password', role='user')
+            admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
+            user = 'Basic ' + base64.b64encode(b'read-only:read-only-password').decode()
+            body = json.dumps({'menu_timeout_ms': 60000})
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+            conn.request('POST', '/api/settings', body, {'Content-Type': 'application/json', 'Authorization': user})
+            response = conn.getresponse(); self.assertEqual(response.status, 403); response.read(); conn.close()
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+            conn.request('POST', '/api/settings', body, {'Content-Type': 'application/json', 'Authorization': admin})
+            response = conn.getresponse(); result = response.read(); conn.close()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(result)['menu_timeout_ms'], 60000)
+            self.assertEqual(json.loads((Path(directory) / 'settings.json').read_text())['menu_timeout_ms'], 60000)
+
+    def test_settings_cookie_post_requires_csrf(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(pxe, 'ROOT', Path(directory)), \
+             mock.patch.object(pxe, 'SETTINGS', Path(directory) / 'settings.json'), \
+             mock.patch.object(pxe, 'AUTH_DB', Path(directory) / 'users.sqlite3'):
+            pxe.create_user('olly-admin', 'local-admin-password')
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+            conn.request('POST', '/login', 'username=olly-admin&password=local-admin-password', {'Content-Type': 'application/x-www-form-urlencoded'})
+            response = conn.getresponse(); cookie = dict(response.getheaders())['Set-Cookie'].split(';', 1)[0]; response.read()
+            body = json.dumps({'menu_timeout_ms': 60000})
+            conn.request('POST', '/api/settings', body, {'Content-Type': 'application/json', 'Cookie': cookie})
+            response = conn.getresponse(); self.assertEqual(response.status, 403); response.read(); conn.close()
+
+    def test_settings_validation_rejects_bad_values(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(pxe, 'ROOT', Path(directory)), \
+             mock.patch.object(pxe, 'SETTINGS', Path(directory) / 'settings.json'), \
+             mock.patch.object(pxe, 'AUTH_DB', Path(directory) / 'users.sqlite3'):
+            pxe.create_user('olly-admin', 'local-admin-password')
+            admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
+            for payload, error in (
+                ({'menu_timeout_ms': 99999999}, '0-3600000'),
+                ({'menu_resolution': 'banana'}, 'WIDTHxHEIGHT'),
+                ({'colour_depth': '99'}, '0-32'),
+                ({'menu_colour': 'red'}, '0xRRGGBB'),
+            ):
+                with self.subTest(payload=payload):
+                    conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+                    conn.request('POST', '/api/settings', json.dumps(payload), {'Content-Type': 'application/json', 'Authorization': admin})
+                    response = conn.getresponse(); result = json.loads(response.read()); conn.close()
+                    self.assertEqual(response.status, 400)
+                    self.assertIn(error, result['error'])
+
     # --- A10 SSRF ---
 
     def test_ssrf_blocks_loopback_linklocal_and_redirects(self):

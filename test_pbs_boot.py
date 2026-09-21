@@ -119,7 +119,7 @@ class BootTests(unittest.TestCase):
         profile = dict(kind='pbs-native', slug='pbs', filename='pbs.iso', title='PBS', enabled=True)
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
-        with patch.object(pxe, 'profiles', return_value=[profile]), patch.object(pxe, 'iso_names', return_value=[]), patch.object(pxe.App, 'auth', return_value=True):
+        with patch.object(pxe, 'profiles', return_value=[profile]), patch.object(pxe, 'iso_names', return_value=[]), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'SETTINGS', __import__('pathlib').Path(__import__('tempfile').mkdtemp()) / 'settings.json'):
             thread.start()
             try:
                 base = f'http://127.0.0.1:{server.server_port}'
@@ -131,7 +131,7 @@ class BootTests(unittest.TestCase):
                 image = urlopen(base + '/assets/menu.png')
                 self.assertEqual(image.headers.get('Content-Type'), 'image/png')
                 self.assertTrue(image.read(8).startswith(b'\x89PNG'))
-                self.assertIn('choose --default local --timeout 5000 selected', menu)
+                self.assertIn('choose --default local --timeout 60000 selected', menu)
                 self.assertIn('item iso-pbs PBS', menu)
                 self.assertIn(f'chain http://{pxe.HOST}:{pxe.PORT}/boot/pbs.ipxe || goto menu', menu)
                 self.assertIn('iseq ${platform} efi && goto local-efi ||', menu)
@@ -144,7 +144,7 @@ class BootTests(unittest.TestCase):
                         self.assertTrue(line.endswith(' ||'))
                 with patch.object(pxe, 'profiles', return_value=[]):
                     empty = urlopen(base + '/boot.ipxe').read().decode()
-                self.assertIn('choose --default local --timeout 5000 selected', empty)
+                self.assertIn('choose --default local --timeout 60000 selected', empty)
                 self.assertIn('No enabled ISO installers', empty)
                 with patch.object(pxe, 'profiles', return_value=[dict(profile, enabled=False)]):
                     disabled = urlopen(base + '/boot.ipxe').read().decode()
