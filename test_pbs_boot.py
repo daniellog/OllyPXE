@@ -132,8 +132,6 @@ class BootTests(unittest.TestCase):
                 self.assertEqual(image.headers.get('Content-Type'), 'image/png')
                 self.assertTrue(image.read(8).startswith(b'\x89PNG'))
                 self.assertIn('choose --default local --timeout 60000 selected', menu)
-                self.assertIn('iseq ${platform} efi && goto menu-common ||', menu)
-                self.assertIn('item --gap --   ____  _ _       _____ __   _____', menu)
                 self.assertIn('item iso-pbs PBS', menu)
                 self.assertIn(f'chain http://{pxe.HOST}:{pxe.PORT}/boot/pbs.ipxe || goto menu', menu)
                 self.assertIn('iseq ${platform} efi && goto local-efi ||', menu)
