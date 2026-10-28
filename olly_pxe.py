@@ -1768,9 +1768,10 @@ class App(BaseHTTPRequestHandler):
                 lines += [f"item iso-{p['slug']} {p['title']}" for p in os_items]
             else:
                 lines += ['item --gap -- Operating Systems (ISO installers)', 'item --gap -- No enabled Operating System installers']
+            os_default = f"iso-{os_items[0]['slug']}" if os_items else 'local'
             lines += ['item --gap --',
                       'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
-                      f'choose --default local --timeout {timeout} selected || goto local',
+                      f'choose --default {os_default} selected || goto local',
                       'iseq ${selected} local && goto local ||',
                       'iseq ${selected} firmware && goto firmware ||',
                       'iseq ${selected} menu-all && goto menu ||',
@@ -1794,9 +1795,10 @@ class App(BaseHTTPRequestHandler):
                 lines += [f"item iso-{p['slug']} {p['title']}" for p in util_items]
             else:
                 lines += ['item --gap -- Utilities & Diagnostics', 'item --gap -- No enabled Utility installers']
+            util_default = f"iso-{util_items[0]['slug']}" if util_items else 'local'
             lines += ['item --gap --',
                       'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
-                      f'choose --default local --timeout {timeout} selected || goto local',
+                      f'choose --default {util_default} selected || goto local',
                       'iseq ${selected} local && goto local ||',
                       'iseq ${selected} firmware && goto firmware ||',
                       'iseq ${selected} menu-all && goto menu ||',
