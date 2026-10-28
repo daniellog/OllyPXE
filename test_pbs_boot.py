@@ -125,6 +125,50 @@ class BootTests(unittest.TestCase):
                 finally:
                     server.shutdown(); thread.join(); server.server_close()
 
+    def test_driver_upload_validation_rejects_unsafe_and_missing_inf(self):
+        import io, zipfile, tempfile
+        from pathlib import Path
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as directory:
+            drivers = Path(directory)
+            buf_no_inf = io.BytesIO()
+            with zipfile.ZipFile(buf_no_inf, 'w') as zf:
+                zf.writestr('pkg/readme.txt', 'no drivers here')
+
+            buf_traversal = io.BytesIO()
+            with zipfile.ZipFile(buf_traversal, 'w') as zf:
+                zf.writestr('../evil.inf', '[Version]\n')
+
+            buf_dos = io.BytesIO()
+            with zipfile.ZipFile(buf_dos, 'w') as zf:
+                zf.writestr('con.inf', '[Version]\n')
+
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
+                thread.start()
+                try:
+                    base = f'http://127.0.0.1:{server.server_port}'
+                    req = urllib.request.Request(base + '/api/drivers/noinf.zip', data=buf_no_inf.getvalue(), method='PUT')
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(req)
+                    self.assertEqual(ctx.exception.code, 400)
+                    self.assertFalse((drivers / 'noinf').exists())
+
+                    req = urllib.request.Request(base + '/api/drivers/traversal.zip', data=buf_traversal.getvalue(), method='PUT')
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(req)
+                    self.assertEqual(ctx.exception.code, 400)
+                    self.assertFalse((drivers / 'traversal').exists())
+
+                    req = urllib.request.Request(base + '/api/drivers/dos.zip', data=buf_dos.getvalue(), method='PUT')
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(req)
+                    self.assertEqual(ctx.exception.code, 400)
+                    self.assertFalse((drivers / 'dos').exists())
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
+
     def test_security_headers_sent(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

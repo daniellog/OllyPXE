@@ -71,6 +71,8 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     assert(html.includes('Read-only user'));
     assert(html.includes('id=playButton'));
     assert(html.includes('id=librarySize'));
+    assert(html.includes('id=catalogFilter'));
+    assert(html.includes('function filterCatalog'));
     assert.match(html, /librarySize\.textContent=.*GiB/);
     assert.equal(app.elements.librarySize.textContent, '3.00 GiB');
     app.response({ok: true, json: async () => ({tasks: {}, server: {service: 'active', isos: 0, library_size: -1, profiles: 0, uptime: 0}})});

@@ -567,5 +567,46 @@ class ServiceLogTests(unittest.TestCase):
                 self.assertIsNone(pxe.docker_logs(host='deadbeef'))
 
 
+class CatalogTests(unittest.TestCase):
+    def test_default_catalog_contains_expected_distros(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(pxe, 'ROOT', Path(directory)):
+                cat = pxe.load_catalog()
+                self.assertGreaterEqual(len(cat), 12)
+                names = {item['name'] for item in cat}
+                self.assertTrue(any('Debian' in n and 'Netinst' in n for n in names))
+                self.assertTrue(any('Alpine' in n for n in names))
+                self.assertTrue(any('Ubuntu Desktop' in n for n in names))
+                self.assertTrue(any('Clonezilla' in n for n in names))
+
+    def test_catalog_save_and_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(pxe, 'ROOT', Path(directory)):
+                sample = [{'name': 'Custom Linux', 'desc': 'Test', 'category': 'os', 'url': 'http://example.com/custom.iso', 'filename': 'custom.iso'}]
+                pxe.save_catalog(sample)
+                loaded = pxe.load_catalog()
+                self.assertEqual(loaded, sample)
+
+    def test_catalog_scrape_updates_entries(self):
+        sample = [
+            {'name': 'Ubuntu Server 24.04.4 LTS', 'desc': 'Test', 'category': 'os', 'url': 'http://old/ubuntu.iso', 'filename': 'ubuntu-24.04-live-server-amd64.iso'},
+            {'name': 'Debian 12.0.0 Netinst', 'desc': 'Test', 'category': 'os', 'url': 'http://old/debian.iso', 'filename': 'debian-12.0.0-amd64-netinst.iso'},
+        ]
+        def fake_fetch(url, timeout=5):
+            if 'releases.ubuntu.com' in url:
+                return b'href="ubuntu-24.04.1-live-server-amd64.iso"'
+            elif 'cdimage.debian.org' in url:
+                return b'href="debian-12.8.0-amd64-netinst.iso"'
+            return b''
+
+        with mock.patch('olly_pxe.fetch_catalog_url', side_effect=fake_fetch):
+            updated = pxe.scrape_catalog_updates(sample)
+            ubuntu = next(i for i in updated if 'ubuntu' in i['filename'])
+            self.assertEqual(ubuntu['filename'], 'ubuntu-24.04.1-live-server-amd64.iso')
+            debian = next(i for i in updated if 'debian' in i['filename'])
+            self.assertEqual(debian['filename'], 'debian-12.8.0-amd64-netinst.iso')
+            self.assertEqual(debian['name'], 'Debian 12.8.0 Netinst')
+
+
 if __name__ == '__main__':
     unittest.main()

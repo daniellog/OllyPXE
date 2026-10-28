@@ -36,13 +36,13 @@ class SecurityTests(unittest.TestCase):
 
     def test_admin_endpoints_require_auth(self):
         with mock.patch.object(pxe, 'PASSWORD', 'secret'):
-            for path in ('/api/status', '/api/users'):
+            for path in ('/api/status', '/api/users', '/api/catalog'):
                 status, _, _ = self.request(path)
                 self.assertEqual(status, 401, path)
             status, _, body = self.request('/')
             self.assertEqual(status, 200)
             self.assertIn(b'<form method=post action=/login>', body)
-            for method, path in (('POST', '/api/import'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/unimport'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('PUT', '/api/isos/x.iso')):
+            for method, path in (('POST', '/api/import'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/unimport'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('POST', '/api/catalog/refresh'), ('PUT', '/api/isos/x.iso')):
                 conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
                 conn.request(method, path)
                 resp = conn.getresponse(); resp.read(); conn.close()
@@ -232,7 +232,7 @@ class SecurityTests(unittest.TestCase):
             with mock.patch.object(pxe, 'iso_names', return_value=[]):
                 status, _, page = self.request('/', headers={'Authorization': admin})
             self.assertEqual(status, 200); self.assertNotIn(b'.admin{display:none', page)
-            for marker in (b'id=libFilter', b'function filterLib', b'Clients booting now will fail', b'No ISOs yet'):
+            for marker in (b'id=libFilter', b'id=catalogFilter', b'function filterLib', b'function filterCatalog', b'Clients booting now will fail', b'No ISOs yet'):
                 self.assertIn(marker, page)
 
     # --- Settings API ---
@@ -291,6 +291,29 @@ class SecurityTests(unittest.TestCase):
                     response = conn.getresponse(); result = json.loads(response.read()); conn.close()
                     self.assertEqual(response.status, 400)
                     self.assertIn(error, result['error'])
+
+    def test_catalog_api_security(self):
+        status, _, _ = self.request('/api/catalog')
+        self.assertEqual(status, 401)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(pxe, 'ROOT', Path(directory)), \
+             mock.patch.object(pxe, 'AUTH_DB', Path(directory) / 'users.sqlite3'):
+            pxe.create_user('olly-admin', 'local-admin-password')
+            pxe.create_user('read-only', 'read-only-password', role='user')
+            admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
+            user = 'Basic ' + base64.b64encode(b'read-only:read-only-password').decode()
+            status, _, body = self.request('/api/catalog', headers={'Authorization': user})
+            self.assertEqual(status, 200)
+            self.assertTrue(len(json.loads(body)) >= 12)
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+            conn.request('POST', '/api/catalog/refresh', '{}', {'Content-Type': 'application/json', 'Authorization': user})
+            resp = conn.getresponse(); self.assertEqual(resp.status, 403); resp.read(); conn.close()
+            with mock.patch('olly_pxe.refresh_catalog'):
+                conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+                conn.request('POST', '/api/catalog/refresh', '{}', {'Content-Type': 'application/json', 'Authorization': admin})
+                resp = conn.getresponse(); result = resp.read(); conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(json.loads(result).get('ok'))
 
     # --- A10 SSRF ---
 
