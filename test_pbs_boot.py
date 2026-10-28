@@ -58,10 +58,32 @@ class BootTests(unittest.TestCase):
                 finally:
                     server.shutdown(); thread.join(); server.server_close()
         self.assertNotIn('Imported ISOs', page)
-        self.assertIn("run('import',&quot;x.iso&quot;,{inject_drivers:document.getElementById('injectDrivers').checked})\" disabled>Import", page)
+        self.assertIn("importIso(&quot;x.iso&quot;)\" disabled>Import", page)
         self.assertIn("run('unimport',&quot;x.iso&quot;)\" >Un-import", page)
-        self.assertIn("run('import',&quot;y.iso&quot;,{inject_drivers:document.getElementById('injectDrivers').checked})\" >Import", page)
+        self.assertIn("importIso(&quot;y.iso&quot;)\" >Import", page)
         self.assertIn("run('unimport',&quot;y.iso&quot;)\" disabled>Un-import", page)
+        self.assertNotIn('Inject Windows drivers (virtio NIC/storage) into boot.wim on import', page)
+
+    def test_windows_driver_injection_ui_rendered_for_windows_only(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            isos = Path(directory)
+            (isos/'Win11.iso').write_bytes(b'w')
+            (isos/'debian.iso').write_bytes(b'd')
+            meta = {'Win11.iso': {'adapter': 'windows', 'os': 'Windows 11'}, 'debian.iso': {'adapter': 'debian-casper', 'os': 'Debian'}}
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'profiles', return_value=[]), patch.object(pxe, 'iso_names', return_value=['Win11.iso', 'debian.iso']), patch.object(pxe, 'metadata', return_value=meta), patch.object(pxe, 'kick_scan'), patch.object(pxe.App, 'auth', return_value=True):
+                thread.start()
+                try:
+                    page = urlopen(f'http://127.0.0.1:{server.server_port}/').read().decode()
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
+        self.assertIn('data-file="Win11.iso"', page)
+        self.assertIn('Inject Windows drivers (virtio NIC/storage) into boot.wim on import', page)
+        self.assertIn('class=inject-drivers data-file="Win11.iso"', page)
+        self.assertNotIn('class=inject-drivers data-file="debian.iso"', page)
 
     def test_windows_driver_injection_startup_bat(self):
         def fetch(inject):

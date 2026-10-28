@@ -31,6 +31,12 @@ git -C "$tmp/ipxe" checkout --quiet "$IPXE_COMMIT"
 cd "$tmp/ipxe/src"
 mkdir -p config/local
 printf '#define CONSOLE_FRAMEBUFFER\n' > config/local/console.h
+cat << 'EOF' > config/local/usb.h
+/* Keep UEFI vendor USB drivers active by disabling native iPXE USB host controllers */
+#undef USB_HCD_XHCI
+#undef USB_HCD_EHCI
+#undef USB_HCD_UHCI
+EOF
 
 echo "[+] building undionly.kpxe (BIOS)"
 make -j"$(nproc)" bin-x86_64-pcbios/undionly.kpxe EMBED="$SCRIPT_DIR/embed.ipxe"

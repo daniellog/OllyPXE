@@ -9,6 +9,13 @@ assert.equal((html.match(/<th scope="row">Evidence<\/th>/g) || []).length, 1);
 assert.match(html, /detection cue/);
 assert.match(html, /<details class=evidence><summary>Raw evidence<\/summary><pre>&lt;script&gt;bad&lt;\/script&gt;<\/pre><\/details>/);
 assert(!html.includes('Imported ISOs'));
+const sharedStore = new Map();
+const sessionStorage = {
+    getItem(k) { return sharedStore.has(k) ? sharedStore.get(k) : null; },
+    setItem(k, v) { sharedStore.set(k, String(v)); },
+    removeItem(k) { sharedStore.delete(k); },
+    clear() { sharedStore.clear(); }
+};
 function setup(hash) {
     const elements = {};
     function element(id) {
@@ -25,14 +32,15 @@ function setup(hash) {
     const location = {get hash() {return entries[index];}, set hash(v) {entries.splice(++index); entries[index] = '#' + v.replace(/^#/, '');}, reload() {reloads++;}};
     const history = {replaceState(a, b, v) {entries[index] = v;}, back() {if(index) index--; listeners.hashchange();}, forward() {if(index < entries.length - 1) index++; listeners.hashchange();}};
     const context = vm.createContext({document: {getElementById: id => elements[id], querySelectorAll: s => s === '.page' ? pages : s === 'nav button' ? buttons : s === '.activityLog' ? logs : []}, location, history,
-        window: {addEventListener: (n, f) => listeners[n] = f}, AbortSignal, confirm: () => true, prompt: () => null,
+        window: {addEventListener: (n, f) => listeners[n] = f, sessionStorage}, AbortSignal, confirm: () => true, prompt: () => null,
+        sessionStorage,
         status: '', upload: elements.upload,
         fetch: async () => {if(response instanceof Error) throw response; return response;},
         setTimeout: (f, delay) => {timers.set(++timer, {f, delay}); return timer;}, clearTimeout: id => timers.delete(id),
         XMLHttpRequest: function() {context.xhr = this; this.upload = {}; this.open = () => {}; this.send = () => {};}});
     context.librarySize = elements.librarySize;
     vm.runInContext(script, context);
-    return {context, elements, pages, buttons, history, location, timers, response(v) {response = v;}, get reloads() {return reloads;}};
+    return {context, elements, pages, buttons, history, location, timers, sessionStorage, response(v) {response = v;}, get reloads() {return reloads;}};
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
@@ -91,8 +99,13 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     await app.context.pollStatus(); assert.equal(app.reloads, 0);
     app.context.xhr.onerror(); assert.equal(app.elements.uploadButton.disabled, false);
     await app.context.pollStatus(); assert.equal(app.reloads, 1); assert.equal(app.location.hash, '#upload');
-    app.context.uploadIso(); app.context.xhr.status = 201; app.context.xhr.responseText = '{}'; app.context.xhr.onload();
+    app.context.uploadIso(); app.context.xhr.status = 201; app.context.xhr.responseText = '{"ok":true}'; app.context.xhr.onload();
     assert.equal(app.reloads, 2); assert.equal(app.location.hash, '#upload');
     assert.equal(app.timers.size, 1);
+    assert.equal(app.elements.message.className, 'success');
+    assert.equal(app.sessionStorage.getItem('olly_msg'), JSON.stringify({msg: '{"ok":true}', isErr: false}));
+    const freshApp = setup('#status'); await flush();
+    assert.equal(freshApp.elements.message.textContent, '{"ok":true}');
+    assert.equal(freshApp.elements.message.className, 'success');
     console.log('Rendered navigation, history, errors, polling and upload checks passed');
 })().catch(error => {console.error(error); process.exitCode = 1;});

@@ -137,7 +137,7 @@ automatically.
 
 ### Windows driver injection
 
-For Windows images, tick **Inject Windows drivers** before **Import** to add
+For Windows images, tick **Inject Windows drivers** on the ISO's row before **Import** to add
 drivers into `boot.wim` so WinPE can reach the install share over a non-e1000
 NIC. Driver packages live in the **Drivers** page:
 

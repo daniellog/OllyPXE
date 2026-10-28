@@ -22,6 +22,7 @@ class SecurityTests(unittest.TestCase):
 
     def tearDown(self):
         self.server.shutdown(); self.thread.join(); self.server.server_close()
+        pxe.AUTH_FAIL_LOG.clear()
 
     def request(self, path, method='GET', headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
