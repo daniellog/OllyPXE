@@ -100,6 +100,8 @@ class BootTests(unittest.TestCase):
         self.assertIn('drvload', fetch(True))
         self.assertIn('wpeutil InitializeNetwork', fetch(True))
         self.assertIn('ipconfig /renew', fetch(True))
+        self.assertIn('net stop lanmanworkstation', fetch(True))
+        self.assertIn('EnableSecuritySignature', fetch(True))
         self.assertNotIn('drvload', fetch(False))
 
     def test_driver_upload_and_delete(self):

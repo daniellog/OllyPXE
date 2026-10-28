@@ -1842,7 +1842,10 @@ class App(BaseHTTPRequestHandler):
                                   'ipconfig /renew >nul 2>&1']
                     lines += [
                         'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v AllowInsecureGuestAuth /t REG_DWORD /d 1 /f >nul 2>&1',
+                        'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v EnableSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
                         'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v RequireSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
+                        'net stop lanmanworkstation /y >nul 2>&1',
+                        'net start lanmanworkstation >nul 2>&1',
                         'wpeutil WaitForNetwork',
                         'set RETRY=0',
                         ':map_share',
@@ -1857,7 +1860,7 @@ class App(BaseHTTPRequestHandler):
                         'goto map_share',
                         ':map_failed',
                         f'net use Z: \\\\{HOST}\\isos /user:guest ""',
-                        'if errorlevel 1 echo Failed to map install share & pause',
+                        'if errorlevel 1 echo Failed to map install share & pause & exit /b 1',
                         ':share_mapped',
                         f'Z:\\{parts[2]}\\setup.exe',
                         'if errorlevel 1 echo Windows Setup failed & pause']
