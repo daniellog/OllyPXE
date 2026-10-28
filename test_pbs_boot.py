@@ -191,7 +191,7 @@ class BootTests(unittest.TestCase):
                 base = f'http://127.0.0.1:{server.server_port}'
                 menu = urlopen(base + '/boot.ipxe').read().decode()
                 self.assertIn('iseq ${platform} efi && goto console-efi || goto console-bios', menu)
-                self.assertIn(f'console --picture http://{pxe.HOST}:{pxe.PORT}/assets/menu.png --scale 1 --left 470 --right 40 --top 76 --bottom 64 ||', menu)
+                self.assertIn(f'console --picture http://{pxe.HOST}:{pxe.PORT}/assets/menu.png --scale 135 --left 470 --right 40 --top 76 --bottom 64 ||', menu)
                 self.assertIn(':console-bios\nconsole --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||', menu)
                 self.assertIn('colour --basic 0 --rgb 0x0b1220 0 ||', menu)
                 self.assertIn('colour --basic 6 --rgb 0x4cc2e0 6 ||', menu)

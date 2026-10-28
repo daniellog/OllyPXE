@@ -1,0 +1,198 @@
+diff --git a/src/core/fbcon.c b/src/core/fbcon.c
+index 5d95ab7..d2669d8 100644
+--- a/src/core/fbcon.c
++++ b/src/core/fbcon.c
+@@ -156,10 +156,11 @@ static void fbcon_draw ( struct fbcon *fbcon, struct fbcon_text_cell *cell,
+ 	const uint8_t *glyph;
+ 	size_t offset;
+ 	size_t pixel_len;
+-	size_t skip_len;
+-	unsigned int row;
+-	unsigned int column;
+-	uint8_t bitmask;
++	size_t scanline_len;
++	unsigned int cy, cx;
++	unsigned int font_height;
++	unsigned int char_width;
++	unsigned int char_height;
+ 	int transparent;
+ 	const void *src;
+ 
+@@ -171,41 +172,50 @@ static void fbcon_draw ( struct fbcon *fbcon, struct fbcon_text_cell *cell,
+ 		   ( ypos * fbcon->character.stride ) +
+ 		   ( xpos * fbcon->character.len ) );
+ 	pixel_len = fbcon->pixel->len;
+-	skip_len = ( fbcon->pixel->stride - fbcon->character.len );
++	scanline_len = fbcon->pixel->stride;
+ 
+ 	/* Check for transparent background colour */
+ 	transparent = ( cell->background == FBCON_TRANSPARENT );
+ 
++	font_height = fbcon->font->height;
++	char_width = fbcon->char_width;
++	char_height = fbcon->char_height;
++
+ 	/* Draw character rows */
+-	for ( row = 0 ; row < fbcon->font->height ; row++ ) {
++	for ( cy = 0 ; cy < char_height ; cy++ ) {
++		unsigned int row = ( ( cy * font_height ) / char_height );
++		uint8_t bitmask = glyph[row];
++		size_t row_offset = offset;
+ 
+ 		/* Draw background picture, if applicable */
+ 		if ( transparent ) {
+ 			if ( fbcon->picture.start ) {
+-				memcpy ( ( fbcon->start + offset ),
+-					 ( fbcon->picture.start + offset ),
++				memcpy ( ( fbcon->start + row_offset ),
++					 ( fbcon->picture.start + row_offset ),
+ 					 fbcon->character.len );
+ 			} else {
+-				memset ( ( fbcon->start + offset ), 0,
++				memset ( ( fbcon->start + row_offset ), 0,
+ 					 fbcon->character.len );
+ 			}
+ 		}
+ 
+-		/* Draw character row */
+-		for ( column = FBCON_CHAR_WIDTH, bitmask = glyph[row] ;
+-		      column ; column--, bitmask <<= 1, offset += pixel_len ) {
+-			if ( bitmask & 0x80 ) {
++		/* Draw character pixels */
++		for ( cx = 0 ; cx < char_width ; cx++ ) {
++			unsigned int col = ( ( cx * FBCON_CHAR_WIDTH ) / char_width );
++			if ( ( bitmask >> ( ( FBCON_CHAR_WIDTH - 1 ) - col ) ) & 1 ) {
+ 				src = &cell->foreground;
+ 			} else if ( ! transparent ) {
+ 				src = &cell->background;
+ 			} else {
++				row_offset += pixel_len;
+ 				continue;
+ 			}
+-			memcpy ( ( fbcon->start + offset ), src, pixel_len );
++			memcpy ( ( fbcon->start + row_offset ), src, pixel_len );
++			row_offset += pixel_len;
+ 		}
+ 
+-		/* Move to next row */
+-		offset += skip_len;
++		/* Move to next scanline */
++		offset += scanline_len;
+ 	}
+ }
+ 
+@@ -611,6 +621,9 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+ 	unsigned int right;
+ 	unsigned int top;
+ 	unsigned int bottom;
++	unsigned int scale_pct;
++	unsigned int char_width;
++	unsigned int char_height;
+ 	int rc;
+ 
+ 	/* Validate configuration */
+@@ -663,10 +676,34 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+ 	fbcon->margin.bottom =
+ 		( config->bottom + ( config->bottom ? bottom : 0 ) );
+ 
++	/* Determine font scale factor */
++	scale_pct = 100;
++	if ( config && config->scale ) {
++		if ( config->scale <= 10 )
++			scale_pct = ( config->scale * 100 );
++		else
++			scale_pct = config->scale;
++	} else if ( pixel->width >= 1600 && pixel->height >= 900 ) {
++		scale_pct = 135;
++	}
++	if ( scale_pct < 50 )
++		scale_pct = 50;
++
++	fbcon->scale = scale_pct;
++	char_width = ( ( FBCON_CHAR_WIDTH * scale_pct ) + 50 ) / 100;
++	char_height = ( ( font->height * scale_pct ) + 50 ) / 100;
++	if ( char_width < 1 )
++		char_width = 1;
++	if ( char_height < 1 )
++		char_height = 1;
++
++	fbcon->char_width = char_width;
++	fbcon->char_height = char_height;
++
+ 	/* Expand margin to accommodate whole characters */
+ 	width = ( pixel->width - fbcon->margin.left - fbcon->margin.right );
+ 	height = ( pixel->height - fbcon->margin.top - fbcon->margin.bottom );
+-	if ( ( width < FBCON_CHAR_WIDTH ) || ( height < font->height ) ) {
++	if ( ( width < char_width ) || ( height < char_height ) ) {
+ 		DBGC ( fbcon, "FBCON %p has unusable character area "
+ 		       "[%d-%d),[%d-%d)\n", fbcon, fbcon->margin.left,
+ 		       ( pixel->width - fbcon->margin.right ),
+@@ -675,8 +712,8 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+ 		rc = -EINVAL;
+ 		goto err_margin;
+ 	}
+-	xgap = ( width % FBCON_CHAR_WIDTH );
+-	ygap = ( height % font->height );
++	xgap = ( width % char_width );
++	ygap = ( height % char_height );
+ 	fbcon->margin.left += ( xgap / 2 );
+ 	fbcon->margin.top += ( ygap / 2 );
+ 	fbcon->margin.right += ( xgap - ( xgap / 2 ) );
+@@ -685,10 +722,10 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+ 			  ( fbcon->margin.left * pixel->len ) );
+ 
+ 	/* Derive character geometry from pixel geometry */
+-	fbcon->character.width = ( width / FBCON_CHAR_WIDTH );
+-	fbcon->character.height = ( height / font->height );
+-	fbcon->character.len = ( pixel->len * FBCON_CHAR_WIDTH );
+-	fbcon->character.stride = ( pixel->stride * font->height );
++	fbcon->character.width = ( width / char_width );
++	fbcon->character.height = ( height / char_height );
++	fbcon->character.len = ( pixel->len * char_width );
++	fbcon->character.stride = ( pixel->stride * char_height );
+ 	DBGC ( fbcon, "FBCON %p is pixel %dx%d, char %dx%d at "
+ 	       "[%d-%d),[%d-%d)\n", fbcon, fbcon->pixel->width,
+ 	       fbcon->pixel->height, fbcon->character.width,
+diff --git a/src/hci/commands/console_cmd.c b/src/hci/commands/console_cmd.c
+index 4eab06e..627397d 100644
+--- a/src/hci/commands/console_cmd.c
++++ b/src/hci/commands/console_cmd.c
+@@ -67,6 +67,8 @@ static struct option_descriptor console_opts[] = {
+ 		      struct console_options, config.bottom, parse_integer ),
+ 	OPTION_DESC ( "depth", 'd', required_argument,
+ 		      struct console_options, config.depth, parse_integer ),
++	OPTION_DESC ( "scale", 's', required_argument,
++		      struct console_options, config.scale, parse_integer ),
+ 	OPTION_DESC ( "picture", 'p', required_argument,
+ 		      struct console_options, picture, parse_string ),
+ 	OPTION_DESC ( "keep", 'k', no_argument,
+diff --git a/src/include/ipxe/console.h b/src/include/ipxe/console.h
+index 5e652a9..318b7cb 100644
+--- a/src/include/ipxe/console.h
++++ b/src/include/ipxe/console.h
+@@ -37,6 +37,8 @@ struct console_configuration {
+ 	unsigned int top;
+ 	/** Bottom margin */
+ 	unsigned int bottom;
++	/** Font scale factor */
++	unsigned int scale;
+ 	/** Background picture, if any */
+ 	struct pixel_buffer *pixbuf;
+ };
+diff --git a/src/include/ipxe/fbcon.h b/src/include/ipxe/fbcon.h
+index 75cda33..51b5e9d 100644
+--- a/src/include/ipxe/fbcon.h
++++ b/src/include/ipxe/fbcon.h
+@@ -147,6 +147,12 @@ struct fbcon {
+ 	struct fbcon_picture picture;
+ 	/** Display cursor */
+ 	int show_cursor;
++	/** Font scale factor */
++	unsigned int scale;
++	/** Character pixel width */
++	unsigned int char_width;
++	/** Character pixel height */
++	unsigned int char_height;
+ };
+ 
+ extern int fbcon_init ( struct fbcon *fbcon, void *start,

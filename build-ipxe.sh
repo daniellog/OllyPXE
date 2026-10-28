@@ -28,6 +28,11 @@ echo "[+] fetching iPXE ($IPXE_COMMIT)"
 git clone --quiet "$IPXE_REPO" "$tmp/ipxe"
 git -C "$tmp/ipxe" checkout --quiet "$IPXE_COMMIT"
 
+if [ -f "$SCRIPT_DIR/patches/ipxe-fbcon-scale.patch" ]; then
+    echo "[+] applying fbcon font scaling patch"
+    git -C "$tmp/ipxe" apply "$SCRIPT_DIR/patches/ipxe-fbcon-scale.patch"
+fi
+
 cd "$tmp/ipxe/src"
 mkdir -p config/local
 printf '#define CONSOLE_FRAMEBUFFER\n' > config/local/console.h
