@@ -1839,11 +1839,27 @@ class App(BaseHTTPRequestHandler):
                     if profile.get('inject_drivers'):
                         lines += [r'for /r X:\drivers %%I in (*.inf) do drvload "%%I"',
                                   'wpeutil InitializeNetwork']
-                    lines += ['wpeutil WaitForNetwork',
-                              f'net use Z: \\\\{HOST}\\isos',
-                              'if errorlevel 1 echo Failed to map install share & pause',
-                              f'Z:\\{parts[2]}\\setup.exe',
-                              'if errorlevel 1 echo Windows Setup failed & pause']
+                    lines += [
+                        'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v AllowInsecureGuestAuth /t REG_DWORD /d 1 /f >nul 2>&1',
+                        'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v RequireSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
+                        'wpeutil WaitForNetwork',
+                        'set RETRY=0',
+                        ':map_share',
+                        f'net use Z: \\\\{HOST}\\isos /user:guest "" >nul 2>&1',
+                        'if not errorlevel 1 goto share_mapped',
+                        f'net use Z: \\\\{HOST}\\isos >nul 2>&1',
+                        'if not errorlevel 1 goto share_mapped',
+                        'set /a RETRY+=1',
+                        'if %RETRY% leq 20 (',
+                        '    echo Waiting for network and install share (attempt %RETRY%/20)...',
+                        '    timeout /t 2 /nobreak >nul 2>&1',
+                        '    goto map_share',
+                        ')',
+                        f'net use Z: \\\\{HOST}\\isos /user:guest ""',
+                        'if errorlevel 1 echo Failed to map install share & pause',
+                        ':share_mapped',
+                        f'Z:\\{parts[2]}\\setup.exe',
+                        'if errorlevel 1 echo Windows Setup failed & pause']
                     self.reply(200,'\r\n'.join(lines)+'\r\n'); return
                 if leaf in ('boot/bcd','boot/boot.sdi','sources/boot.wim'):
                     self.file(WINDOWS/parts[2]/leaf); return
