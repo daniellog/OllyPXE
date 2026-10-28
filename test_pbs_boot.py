@@ -99,6 +99,7 @@ class BootTests(unittest.TestCase):
                     server.shutdown(); thread.join(); server.server_close()
         self.assertIn('drvload', fetch(True))
         self.assertIn('wpeutil InitializeNetwork', fetch(True))
+        self.assertIn('ipconfig /renew', fetch(True))
         self.assertNotIn('drvload', fetch(False))
 
     def test_driver_upload_and_delete(self):

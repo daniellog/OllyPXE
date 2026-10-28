@@ -1838,7 +1838,8 @@ class App(BaseHTTPRequestHandler):
                     lines=['@echo off','wpeinit']
                     if profile.get('inject_drivers'):
                         lines += [r'for /r X:\drivers %%I in (*.inf) do drvload "%%I"',
-                                  'wpeutil InitializeNetwork']
+                                  'wpeutil InitializeNetwork',
+                                  'ipconfig /renew >nul 2>&1']
                     lines += [
                         'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v AllowInsecureGuestAuth /t REG_DWORD /d 1 /f >nul 2>&1',
                         'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v RequireSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
