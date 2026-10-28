@@ -267,7 +267,7 @@ AUTH_FAIL_LOG = {}
 AUTH_FAIL_DEBOUNCE_SEC = 60
 DEFAULT_SETTINGS = {
     'menu_timeout_ms': 60000,
-    'menu_resolution': '1280x800',
+    'menu_resolution': '1920x1080',
     'colour_depth': '',
     'menu_colour': '0x0b1220',
     'highlight_colour': '0x4cc2e0',
@@ -1701,7 +1701,7 @@ class App(BaseHTTPRequestHandler):
                 fallback = f'console --x {x.strip()} --y {y.strip()}'
                 if depth: fallback += f' --depth {depth}'
             lines=['#!ipxe',
-                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --top 452 --bottom 24 || ' + (fallback + ' ||' if fallback else ''),
+                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --left 405 --right 40 --top 64 --bottom 48 || ' + (fallback + ' ||' if fallback else ''),
                    f'colour --basic 0 --rgb {settings.get("menu_colour", "0x0b1220")} 0 ||',
                    'colour --basic 1 --rgb 0xe06a5a 1 ||',
                    'colour --basic 7 --rgb 0x8fa0b3 5 ||',
@@ -1713,13 +1713,20 @@ class App(BaseHTTPRequestHandler):
                    'cpair --foreground 5 --background 0 3 ||',
                    'cpair --foreground 0 --background 6 4 ||',
                    'cpair --foreground 7 --background 1 5 ||',
-                    'cpair --foreground 6 --background 0 6 ||',
-                    'cpair --foreground 0 --background 6 7 ||',
-                    ':menu','menu',
-                    'item --gap -- Local system',
-                    'item --key l local Boot local HDD / SSD (default)']
+                   'cpair --foreground 6 --background 0 6 ||',
+                   'cpair --foreground 0 --background 6 7 ||']
             os_items = [p for p in items if profile_category(p) == 'os']
             util_items = [p for p in items if profile_category(p) == 'utility']
+
+            # Submenu: All ISOs (Default main menu)
+            lines += [':menu', ':menu-all', 'menu',
+                      'item --gap -- Categories:',
+                      f'item --key a menu-all     [A] All ISOs ({len(items)})',
+                      f'item --key o menu-os      [O] Operating Systems ({len(os_items)})',
+                      f'item --key u menu-util    [U] Utilities & Diagnostics ({len(util_items)})',
+                      'item --gap -- Local system',
+                      'item --key l local Boot local HDD / SSD (default)',
+                      'item --key f firmware Return to firmware']
             if os_items:
                 lines += ['item --gap -- Operating Systems (ISO installers)']
                 lines += [f"item iso-{p['slug']} {p['title']}" for p in os_items]
@@ -1729,22 +1736,79 @@ class App(BaseHTTPRequestHandler):
             if not items:
                 lines += ['item --gap -- ISO installers', 'item --gap -- No enabled ISO installers']
             lines += ['item --gap --',
-                      'item --key f firmware Return to firmware',
-                      'item --gap -- Up/Down: select   Enter: boot   L: local disk   F: firmware',
+                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
                       f'choose --default local --timeout {timeout} selected || goto local',
                       'iseq ${selected} local && goto local ||',
-                      'iseq ${selected} firmware && goto firmware ||']
+                      'iseq ${selected} firmware && goto firmware ||',
+                      'iseq ${selected} menu-all && goto menu ||',
+                      'iseq ${selected} menu-os && goto menu-os ||',
+                      'iseq ${selected} menu-util && goto menu-util ||']
             for p in items:
                 lines += [f'iseq ${{selected}} iso-{p["slug"]} && goto iso-{p["slug"]} ||']
-            lines += ['goto menu',':local','iseq ${platform} efi && goto local-efi ||',
-                      'sanboot --no-describe --drive 0x80 || goto local-failed',
-                      'goto local-failed',':local-efi',
-                      'sanboot --no-describe --drive 0 || goto local-failed',
-                      ':local-failed','echo Local boot failed. Select firmware fallback or an ISO.',
-                      'prompt Press any key to return to menu ||','goto menu',
-                      ':firmware','echo Returning to firmware; network-first boot order may loop.','exit']
+            lines += ['goto menu']
+
+            # Submenu: Operating Systems
+            lines += [':menu-os', 'menu',
+                      'item --gap -- Categories:',
+                      f'item --key a menu-all     [A] All ISOs ({len(items)})',
+                      f'item --key o menu-os      [O] Operating Systems ({len(os_items)}) *',
+                      f'item --key u menu-util    [U] Utilities & Diagnostics ({len(util_items)})',
+                      'item --gap -- Local system',
+                      'item --key l local Boot local HDD / SSD',
+                      'item --key f firmware Return to firmware']
+            if os_items:
+                lines += ['item --gap -- Operating Systems (ISO installers)']
+                lines += [f"item iso-{p['slug']} {p['title']}" for p in os_items]
+            else:
+                lines += ['item --gap -- Operating Systems (ISO installers)', 'item --gap -- No enabled Operating System installers']
+            lines += ['item --gap --',
+                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
+                      f'choose --default local --timeout {timeout} selected || goto local',
+                      'iseq ${selected} local && goto local ||',
+                      'iseq ${selected} firmware && goto firmware ||',
+                      'iseq ${selected} menu-all && goto menu ||',
+                      'iseq ${selected} menu-os && goto menu-os ||',
+                      'iseq ${selected} menu-util && goto menu-util ||']
             for p in items:
-                lines += [f':iso-{p["slug"]}',f'chain http://{HOST}:{PORT}/boot/{p["slug"]}.ipxe || goto menu','goto menu']
+                lines += [f'iseq ${{selected}} iso-{p["slug"]} && goto iso-{p["slug"]} ||']
+            lines += ['goto menu-os']
+
+            # Submenu: Utilities & Diagnostics
+            lines += [':menu-util', 'menu',
+                      'item --gap -- Categories:',
+                      f'item --key a menu-all     [A] All ISOs ({len(items)})',
+                      f'item --key o menu-os      [O] Operating Systems ({len(os_items)})',
+                      f'item --key u menu-util    [U] Utilities & Diagnostics ({len(util_items)}) *',
+                      'item --gap -- Local system',
+                      'item --key l local Boot local HDD / SSD',
+                      'item --key f firmware Return to firmware']
+            if util_items:
+                lines += ['item --gap -- Utilities & Diagnostics']
+                lines += [f"item iso-{p['slug']} {p['title']}" for p in util_items]
+            else:
+                lines += ['item --gap -- Utilities & Diagnostics', 'item --gap -- No enabled Utility installers']
+            lines += ['item --gap --',
+                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
+                      f'choose --default local --timeout {timeout} selected || goto local',
+                      'iseq ${selected} local && goto local ||',
+                      'iseq ${selected} firmware && goto firmware ||',
+                      'iseq ${selected} menu-all && goto menu ||',
+                      'iseq ${selected} menu-os && goto menu-os ||',
+                      'iseq ${selected} menu-util && goto menu-util ||']
+            for p in items:
+                lines += [f'iseq ${{selected}} iso-{p["slug"]} && goto iso-{p["slug"]} ||']
+            lines += ['goto menu-util']
+
+            # Target handlers: local boot, firmware, and ISO chains
+            lines += [':local', 'iseq ${platform} efi && goto local-efi ||',
+                      'sanboot --no-describe --drive 0x80 || goto local-failed',
+                      'goto local-failed', ':local-efi',
+                      'sanboot --no-describe --drive 0 || goto local-failed',
+                      ':local-failed', 'echo Local boot failed. Select firmware fallback or an ISO.',
+                      'prompt Press any key to return to menu ||', 'goto menu',
+                      ':firmware', 'echo Returning to firmware; network-first boot order may loop.', 'exit']
+            for p in items:
+                lines += [f':iso-{p["slug"]}', f'chain http://{HOST}:{PORT}/boot/{p["slug"]}.ipxe || goto menu', 'goto menu']
             lines += ['']
             self.reply(200,'\n'.join(lines)); return
         if path.startswith('/boot/') and path.endswith('.ipxe'):
