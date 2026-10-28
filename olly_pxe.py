@@ -1704,24 +1704,10 @@ class App(BaseHTTPRequestHandler):
             lines=['#!ipxe',
                    'iseq ${platform} efi && goto console-efi || goto console-bios',
                    ':console-efi',
-                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --scale 135 --left 470 --right 40 --top 76 --bottom 64 || goto console-bios',
-                   'goto console-colours',
+                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --left 470 --right 40 --top 76 --bottom 64 || goto console-bios',
+                   'goto menu',
                    ':console-bios',
-                   bios_console,
-                   ':console-colours',
-                   f'colour --basic 0 --rgb {settings.get("menu_colour", "0x0b1220")} 0 ||',
-                   'colour --basic 1 --rgb 0xe06a5a 1 ||',
-                   'colour --basic 7 --rgb 0x8fa0b3 5 ||',
-                   f'colour --basic 6 --rgb {settings.get("highlight_colour", "0x4cc2e0")} 6 ||',
-                   f'colour --basic 7 --rgb {settings.get("text_colour", "0xe8eef6")} 7 ||',
-                   'cpair --foreground 7 --background 0 0 ||',
-                   'cpair --foreground 7 --background 0 1 ||',
-                   'cpair --foreground 0 --background 6 2 ||',
-                   'cpair --foreground 5 --background 0 3 ||',
-                   'cpair --foreground 0 --background 6 4 ||',
-                   'cpair --foreground 7 --background 1 5 ||',
-                   'cpair --foreground 6 --background 0 6 ||',
-                   'cpair --foreground 0 --background 6 7 ||']
+                   bios_console]
             os_items = [p for p in items if profile_category(p) == 'os']
             util_items = [p for p in items if profile_category(p) == 'utility']
 
