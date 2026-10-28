@@ -226,6 +226,14 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(status, 403)
             status, _, _ = self.request('/api/scan', method='POST', headers={'Authorization': header})
             self.assertEqual(status, 403)
+            status, _, page = self.request('/', headers={'Authorization': header})
+            self.assertEqual(status, 200); self.assertIn(b'.admin{display:none!important}', page)
+            admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
+            with mock.patch.object(pxe, 'iso_names', return_value=[]):
+                status, _, page = self.request('/', headers={'Authorization': admin})
+            self.assertEqual(status, 200); self.assertNotIn(b'.admin{display:none', page)
+            for marker in (b'id=libFilter', b'function filterLib', b'Clients booting now will fail', b'No ISOs yet'):
+                self.assertIn(marker, page)
 
     # --- Settings API ---
 
