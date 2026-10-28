@@ -129,7 +129,8 @@ The **ISO library** page is the single place to manage ISOs:
   into the data directory, or just registers it for `generic-iso`).
 - **Un-import** removes the boot profile and extracted files while keeping the
   ISO and its metadata.
-- **Disable** hides a profile from the boot menu; **Delete** removes the ISO.
+- **Disable** hides a profile from the boot menu.
+- **Delete** asynchronously removes the ISO and its extracted boot files in a background worker, streaming progress into the activity sidebar.
 
 The **Upload ISO** page takes a local ISO file or a direct `http(s)` URL to
 download server-side. Fetched ISOs appear in the library and are scanned
