@@ -1700,8 +1700,15 @@ class App(BaseHTTPRequestHandler):
                 x, _, y = res.partition('x')
                 fallback = f'console --x {x.strip()} --y {y.strip()}'
                 if depth: fallback += f' --depth {depth}'
+            bios_console = f'{fallback} || console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||' if (fallback and res != '1920x1080') else 'console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||'
             lines=['#!ipxe',
-                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --left 405 --right 40 --top 64 --bottom 48 || ' + (fallback + ' ||' if fallback else ''),
+                   'iseq ${platform} efi && goto console-efi || goto console-bios',
+                   ':console-efi',
+                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --left 405 --right 40 --top 64 --bottom 48 || goto console-bios',
+                   'goto console-colours',
+                   ':console-bios',
+                   bios_console,
+                   ':console-colours',
                    f'colour --basic 0 --rgb {settings.get("menu_colour", "0x0b1220")} 0 ||',
                    'colour --basic 1 --rgb 0xe06a5a 1 ||',
                    'colour --basic 7 --rgb 0x8fa0b3 5 ||',
