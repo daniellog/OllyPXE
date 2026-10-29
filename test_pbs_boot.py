@@ -223,7 +223,7 @@ class BootTests(unittest.TestCase):
                 base = f'http://127.0.0.1:{server.server_port}'
                 menu = urlopen(base + '/boot.ipxe').read().decode()
                 self.assertIn(':mode-select', menu)
-                self.assertIn('choose --timeout 3000 --default mode-1080p display_mode || goto mode-1080p', menu)
+                self.assertIn('choose --timeout 30000 --default mode-1080p display_mode || goto mode-1080p', menu)
                 self.assertIn(':mode-1080p', menu)
                 self.assertIn(':mode-low', menu)
                 self.assertIn(':mode-text', menu)
