@@ -1743,13 +1743,36 @@ class App(BaseHTTPRequestHandler):
                 fallback = f'console --x {x.strip()} --y {y.strip()}'
                 if depth: fallback += f' --depth {depth}'
             bios_console = f'{fallback} || console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||' if (fallback and res != '1920x1080') else 'console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||'
-            lines=['#!ipxe',
-                   'iseq ${platform} efi && goto console-efi || goto console-bios',
-                   ':console-efi',
-                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --scale 2 --left 470 --right 40 --top 76 --bottom 64 || goto console-bios',
-                   'goto menu',
-                   ':console-bios',
-                   bios_console]
+            lines = [
+                '#!ipxe',
+                ':mode-select',
+                'menu OllyPXE - Select Display Mode',
+                'item --gap -- Display mode (boots 1080p default in 3s):',
+                'item --key 1 mode-1080p  [1] OllyPXE 1080p Graphical Menu (Default)',
+                'item --key 2 mode-low    [2] OllyPXE Lower Resolution Menu (1024x768)',
+                'item --key 3 mode-text   [3] OllyPXE Legacy All-Text Menu',
+                'choose --timeout 3000 --default mode-1080p display_mode || goto mode-1080p',
+                'iseq ${display_mode} mode-low && goto mode-low ||',
+                'iseq ${display_mode} mode-text && goto mode-text ||',
+                'goto mode-1080p',
+                '',
+                ':mode-1080p',
+                'iseq ${platform} efi && goto console-efi || goto console-bios',
+                ':console-efi',
+                f'console --picture http://{HOST}:{PORT}/assets/menu.png --scale 2 --left 470 --right 40 --top 76 --bottom 64 || goto console-bios',
+                'goto menu',
+                ':console-bios',
+                bios_console,
+                'goto menu',
+                '',
+                ':mode-low',
+                f'console --x 1024 --y 768 --picture http://{HOST}:{PORT}/assets/menu.png --scale 1 --left 470 --right 40 --top 76 --bottom 64 || console --x 800 --y 600 --picture http://{HOST}:{PORT}/assets/menu.png --scale 1 --left 470 --right 40 --top 76 --bottom 64 || console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||',
+                'goto menu',
+                '',
+                ':mode-text',
+                'console --reset ||',
+                'goto menu',
+            ]
             os_items = [p for p in items if profile_category(p) == 'os']
             util_items = [p for p in items if profile_category(p) == 'utility']
 
@@ -1761,7 +1784,8 @@ class App(BaseHTTPRequestHandler):
                       f'item --key u menu-util    [U] Utilities & Diagnostics ({len(util_items)})',
                       'item --gap -- Local system',
                       'item --key l local Boot local HDD / SSD (default)',
-                      'item --key f firmware Return to firmware']
+                      'item --key f firmware Return to firmware',
+                      'item --key m mode-select Switch display resolution / mode']
             if os_items:
                 lines += ['item --gap -- Operating Systems (ISO installers)']
                 lines += [f"item iso-{p['slug']} {p['title']}" for p in os_items]
@@ -1771,10 +1795,11 @@ class App(BaseHTTPRequestHandler):
             if not items:
                 lines += ['item --gap -- ISO installers', 'item --gap -- No enabled ISO installers']
             lines += ['item --gap --',
-                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
+                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware   M: display mode',
                       f'choose --default local --timeout {timeout} selected || goto local',
                       'iseq ${selected} local && goto local ||',
                       'iseq ${selected} firmware && goto firmware ||',
+                      'iseq ${selected} mode-select && goto mode-select ||',
                       'iseq ${selected} menu-all && goto menu ||',
                       'iseq ${selected} menu-os && goto menu-os ||',
                       'iseq ${selected} menu-util && goto menu-util ||']
@@ -1790,7 +1815,8 @@ class App(BaseHTTPRequestHandler):
                       f'item --key u menu-util    [U] Utilities & Diagnostics ({len(util_items)})',
                       'item --gap -- Local system',
                       'item --key l local Boot local HDD / SSD',
-                      'item --key f firmware Return to firmware']
+                      'item --key f firmware Return to firmware',
+                      'item --key m mode-select Switch display resolution / mode']
             if os_items:
                 lines += ['item --gap -- Operating Systems (ISO installers)']
                 lines += [f"item iso-{p['slug']} {p['title']}" for p in os_items]
@@ -1798,10 +1824,11 @@ class App(BaseHTTPRequestHandler):
                 lines += ['item --gap -- Operating Systems (ISO installers)', 'item --gap -- No enabled Operating System installers']
             os_default = f"iso-{os_items[0]['slug']}" if os_items else 'local'
             lines += ['item --gap --',
-                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
+                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware   M: display mode',
                       f'choose --default {os_default} selected || goto local',
                       'iseq ${selected} local && goto local ||',
                       'iseq ${selected} firmware && goto firmware ||',
+                      'iseq ${selected} mode-select && goto mode-select ||',
                       'iseq ${selected} menu-all && goto menu ||',
                       'iseq ${selected} menu-os && goto menu-os ||',
                       'iseq ${selected} menu-util && goto menu-util ||']
@@ -1817,7 +1844,8 @@ class App(BaseHTTPRequestHandler):
                       f'item --key u menu-util    [U] Utilities & Diagnostics ({len(util_items)}) *',
                       'item --gap -- Local system',
                       'item --key l local Boot local HDD / SSD',
-                      'item --key f firmware Return to firmware']
+                      'item --key f firmware Return to firmware',
+                      'item --key m mode-select Switch display resolution / mode']
             if util_items:
                 lines += ['item --gap -- Utilities & Diagnostics']
                 lines += [f"item iso-{p['slug']} {p['title']}" for p in util_items]
@@ -1825,10 +1853,11 @@ class App(BaseHTTPRequestHandler):
                 lines += ['item --gap -- Utilities & Diagnostics', 'item --gap -- No enabled Utility installers']
             util_default = f"iso-{util_items[0]['slug']}" if util_items else 'local'
             lines += ['item --gap --',
-                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware',
+                      'item --gap -- Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: firmware   M: display mode',
                       f'choose --default {util_default} selected || goto local',
                       'iseq ${selected} local && goto local ||',
                       'iseq ${selected} firmware && goto firmware ||',
+                      'iseq ${selected} mode-select && goto mode-select ||',
                       'iseq ${selected} menu-all && goto menu ||',
                       'iseq ${selected} menu-os && goto menu-os ||',
                       'iseq ${selected} menu-util && goto menu-util ||']

@@ -222,6 +222,11 @@ class BootTests(unittest.TestCase):
             try:
                 base = f'http://127.0.0.1:{server.server_port}'
                 menu = urlopen(base + '/boot.ipxe').read().decode()
+                self.assertIn(':mode-select', menu)
+                self.assertIn('choose --timeout 3000 --default mode-1080p display_mode || goto mode-1080p', menu)
+                self.assertIn(':mode-1080p', menu)
+                self.assertIn(':mode-low', menu)
+                self.assertIn(':mode-text', menu)
                 self.assertIn('iseq ${platform} efi && goto console-efi || goto console-bios', menu)
                 self.assertIn(f'console --picture http://{pxe.HOST}:{pxe.PORT}/assets/menu.png --scale 2 --left 470 --right 40 --top 76 --bottom 64 ||', menu)
                 self.assertIn(':console-bios\nconsole --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||', menu)
