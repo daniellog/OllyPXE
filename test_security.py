@@ -36,13 +36,13 @@ class SecurityTests(unittest.TestCase):
 
     def test_admin_endpoints_require_auth(self):
         with mock.patch.object(pxe, 'PASSWORD', 'secret'):
-            for path in ('/api/status', '/api/users', '/api/catalog'):
+            for path in ('/api/status', '/api/users', '/api/catalog', '/api/drivers/catalog'):
                 status, _, _ = self.request(path)
                 self.assertEqual(status, 401, path)
             status, _, body = self.request('/')
             self.assertEqual(status, 200)
             self.assertIn(b'<form method=post action=/login>', body)
-            for method, path in (('POST', '/api/import'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/unimport'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('POST', '/api/catalog/refresh'), ('PUT', '/api/isos/x.iso')):
+            for method, path in (('POST', '/api/import'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/unimport'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('POST', '/api/catalog/refresh'), ('POST', '/api/drivers/fetch'), ('PUT', '/api/isos/x.iso')):
                 conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
                 conn.request(method, path)
                 resp = conn.getresponse(); resp.read(); conn.close()

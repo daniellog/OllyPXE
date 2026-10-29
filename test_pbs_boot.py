@@ -1,3 +1,4 @@
+import json
 import subprocess
 import threading
 import unittest
@@ -200,6 +201,56 @@ class BootTests(unittest.TestCase):
                 extracted.clear()
                 pxe.ensure_winpe_drivers()
                 self.assertEqual(len(extracted), 0)
+
+    def test_driver_catalog_status_and_fetch_api(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root_dir, tempfile.TemporaryDirectory() as iso_dir, tempfile.TemporaryDirectory() as drv_dir:
+            root = Path(root_dir)
+            isos = Path(iso_dir)
+            drivers = Path(drv_dir)
+            catalog_file = root / 'driver_catalog.json'
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'ROOT', root), patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe, 'DRIVER_CATALOG_FILE', catalog_file), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
+                thread.start()
+                try:
+                    base = f'http://127.0.0.1:{server.server_port}'
+                    res = urlopen(base + '/api/drivers/catalog')
+                    self.assertEqual(res.status, 200)
+                    items = json.loads(res.read().decode())
+                    self.assertTrue(len(items) >= 6)
+                    virtio_item = next(it for it in items if it['filename'] == 'virtio-win.iso')
+                    self.assertFalse(virtio_item['downloaded'])
+
+                    (isos / 'virtio-win.iso').touch()
+                    res2 = urlopen(base + '/api/drivers/catalog')
+                    items2 = json.loads(res2.read().decode())
+                    virtio_item2 = next(it for it in items2 if it['filename'] == 'virtio-win.iso')
+                    self.assertTrue(virtio_item2['downloaded'])
+
+                    del_req = urllib.request.Request(base + '/api/drivers/virtio-win.iso/delete', data=b'', method='POST')
+                    self.assertEqual(urlopen(del_req).status, 200)
+                    self.assertFalse((isos / 'virtio-win.iso').exists())
+
+                    valid_name = pxe.validate_driver_fetch_url('https://downloads.dell.com/test.cab')
+                    self.assertEqual(valid_name, 'test.cab')
+                    with self.assertRaises(ValueError):
+                        pxe.validate_driver_fetch_url('https://downloads.dell.com/bad.exe')
+
+                    worker_calls = []
+                    def fake_fetch_worker(url, name):
+                        worker_calls.append((url, name))
+
+                    with patch.object(pxe, 'fetch_driver_worker', side_effect=fake_fetch_worker):
+                        payload = json.dumps({'url': 'https://downloads.dell.com/test.cab'}).encode()
+                        fetch_req = urllib.request.Request(base + '/api/drivers/fetch', data=payload, headers={'Content-Type': 'application/json'}, method='POST')
+                        fetch_res = urlopen(fetch_req)
+                        self.assertEqual(fetch_res.status, 202)
+                        resp_data = json.loads(fetch_res.read().decode())
+                        self.assertEqual(resp_data['filename'], 'test.cab')
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
 
     def test_security_headers_sent(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
