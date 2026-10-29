@@ -61,7 +61,7 @@ DEFAULT_DRIVER_CATALOG = [
         'category': 'virtio',
     },
     {
-        'name': 'Dell Command | Deploy WinPE 11 Driver Pack',
+        'name': 'WinPE 11 Driver Pack',
         'vendor': 'Dell',
         'desc': 'Dell WinPE 11 x64 drivers: Intel GbE/2.5GbE (e1r, e2f, i219), Realtek PCIe/2.5G, Intel VMD/RST.',
         'filename': 'WinPE11.0-Drivers-A11-KHF4P.cab',
@@ -69,7 +69,7 @@ DEFAULT_DRIVER_CATALOG = [
         'category': 'winpe',
     },
     {
-        'name': 'Dell Command | Deploy WinPE 10 Driver Pack',
+        'name': 'WinPE 10 Driver Pack',
         'vendor': 'Dell',
         'desc': 'Dell WinPE 10 x64 drivers: Broadcom, Intel, Realtek network & storage controllers for Win 10/11.',
         'filename': 'WinPE10.0-Drivers-A39-524P6.cab',
@@ -77,7 +77,7 @@ DEFAULT_DRIVER_CATALOG = [
         'category': 'winpe',
     },
     {
-        'name': 'Dell Command | Deploy WinPE 5.0 Driver Pack',
+        'name': 'WinPE 5.0 Driver Pack',
         'vendor': 'Dell',
         'desc': 'Dell WinPE 5.0 x64 drivers: Legacy Windows 8.1 / Server 2012 R2 support.',
         'filename': 'WinPE5.0-Drivers-A10-2F5W2.CAB',
@@ -85,7 +85,7 @@ DEFAULT_DRIVER_CATALOG = [
         'category': 'winpe',
     },
     {
-        'name': 'Dell Command | Deploy WinPE 4.0 Driver Pack',
+        'name': 'WinPE 4.0 Driver Pack',
         'vendor': 'Dell',
         'desc': 'Dell WinPE 4.0 x64 drivers: Legacy Windows 8 / Server 2012 support.',
         'filename': 'WinPE4.0-Drivers-A06-F1YJC.CAB',
@@ -93,7 +93,7 @@ DEFAULT_DRIVER_CATALOG = [
         'category': 'winpe',
     },
     {
-        'name': 'Dell Command | Deploy WinPE 3.0 Driver Pack',
+        'name': 'WinPE 3.0 Driver Pack',
         'vendor': 'Dell',
         'desc': 'Dell WinPE 3.0 x64 drivers: Legacy Windows 7 / Server 2008 R2 support.',
         'filename': 'WinPE3.0-Drivers-A23-MJ53D.CAB',
