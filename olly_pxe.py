@@ -1108,6 +1108,15 @@ def extract_one(iso, internal, target):
 
 VIRTIO_COMPONENTS = ('NetKVM', 'vioscsi', 'viostor')
 
+WINPE_COMPONENTS = (
+    ('intel-i219', '*i219*', 'e1d.inf'),
+    ('intel-e1r', '*e1r*', 'e1r.inf'),
+    ('intel-e2f', '*e2f*', 'e2f.inf'),
+    ('realtek-pcie', '*rt640x64*', 'rt640x64.inf'),
+    ('realtek-2.5g', '*rt25cx21x64*', 'rt25cx21x64.inf'),
+    ('intel-vmd', '*iaStorVD*', 'iaStorVD.inf'),
+)
+
 
 def _extract_virtio_component(iso, component, dest):
     dest.mkdir(parents=True, exist_ok=True)
@@ -1118,7 +1127,22 @@ def _extract_virtio_component(iso, component, dest):
         for f in tmp.rglob('*'):
             if f.is_file() and f.suffix.lower() in ('.inf', '.sys', '.cat'):
                 shutil.copy2(f, dest / f.name)
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _extract_cab_component(cab, pattern, dest):
+    dest.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        subprocess.run(['7z', 'e', '-y', '-r', f'-o{tmp}', str(cab), pattern],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        for f in tmp.rglob('*'):
+            if f.is_file() and f.suffix.lower() in ('.inf', '.sys', '.cat', '.dll'):
+                shutil.copy2(f, dest / f.name)
+    except (subprocess.CalledProcessError, FileNotFoundError):
         pass
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1137,8 +1161,26 @@ def ensure_virtio_drivers():
         break
 
 
+def ensure_winpe_drivers():
+    """Populate DRIVERS/<name> from a WinPE driver pack CAB in ISOs or DRIVERS."""
+    candidates = []
+    for d in (ISOS, DRIVERS):
+        if d.is_dir():
+            for p in d.iterdir():
+                if p.is_file() and p.suffix.lower() == '.cab' and 'winpe' in p.name.lower():
+                    candidates.append(p)
+    if not candidates:
+        return
+    cab = sorted(candidates)[0]
+    for name, pattern, check_inf in WINPE_COMPONENTS:
+        dest = DRIVERS / name
+        if not (dest / check_inf).is_file():
+            _extract_cab_component(cab, pattern, dest)
+
+
 def driver_packages():
     ensure_virtio_drivers()
+    ensure_winpe_drivers()
     packages = []
     if DRIVERS.is_dir():
         for d in sorted(DRIVERS.iterdir()):

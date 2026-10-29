@@ -172,6 +172,35 @@ class BootTests(unittest.TestCase):
                 finally:
                     server.shutdown(); thread.join(); server.server_close()
 
+    def test_ensure_winpe_drivers(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as iso_dir, tempfile.TemporaryDirectory() as drv_dir:
+            isos = Path(iso_dir)
+            drivers = Path(drv_dir)
+            cab = isos / 'winpe11-drivers.cab'
+            cab.touch()
+            extracted = []
+            def fake_extract(cab_path, pattern, dest):
+                extracted.append((cab_path, pattern, dest.name))
+                dest.mkdir(parents=True, exist_ok=True)
+                for name, pat, inf in pxe.WINPE_COMPONENTS:
+                    if dest.name == name:
+                        (dest / inf).touch()
+            with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe, '_extract_cab_component', side_effect=fake_extract):
+                pxe.ensure_winpe_drivers()
+                self.assertEqual(len(extracted), len(pxe.WINPE_COMPONENTS))
+                names = [e[2] for e in extracted]
+                self.assertIn('intel-i219', names)
+                self.assertIn('intel-e1r', names)
+                self.assertIn('intel-e2f', names)
+                self.assertIn('realtek-pcie', names)
+                self.assertIn('realtek-2.5g', names)
+                self.assertIn('intel-vmd', names)
+                extracted.clear()
+                pxe.ensure_winpe_drivers()
+                self.assertEqual(len(extracted), 0)
+
     def test_security_headers_sent(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
