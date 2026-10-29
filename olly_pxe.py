@@ -1765,9 +1765,9 @@ class App(BaseHTTPRequestHandler):
                 bios_console,
                 'goto menu',
                 '',
-                ':mode-low',
-                f'console --x 1024 --y 768 --picture http://{HOST}:{PORT}/assets/menu.png --scale 1 --left 470 --right 40 --top 76 --bottom 64 || console --x 800 --y 600 --picture http://{HOST}:{PORT}/assets/menu.png --scale 1 --left 470 --right 40 --top 76 --bottom 64 || console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||',
-                'goto menu',
+            ':mode-low',
+            f'console --x 1024 --y 768 --picture http://{HOST}:{PORT}/assets/menu-low.png --scale 1 --left 300 --right 24 --top 54 --bottom 44 || console --x 800 --y 600 --picture http://{HOST}:{PORT}/assets/menu-low.png --scale 1 --left 300 --right 24 --top 54 --bottom 44 || console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||',
+            'goto menu',
                 '',
                 ':mode-text',
                 'console --reset ||',
@@ -1885,6 +1885,7 @@ class App(BaseHTTPRequestHandler):
         if path=='/assets/logo.png': self.file(Path('/app/assets/logo.png'),'image/png'); return
         if path=='/assets/banner.png': self.file(Path('/app/assets/banner.png'),'image/png'); return
         if path=='/assets/menu.png': self.file(Path(__file__).with_name('assets')/'menu.png','image/png'); return
+        if path=='/assets/menu-low.png': self.file(Path(__file__).with_name('assets')/'menu-low.png','image/png'); return
         if path=='/favicon.png': self.file(Path(__file__).with_name('assets')/'logo.png','image/png'); return
         if path.startswith('/isos/'):
             name=path[6:]; self.file(ISOS/name) if NAME.fullmatch(name) and name.lower().endswith('.iso') else self.send_error(404); return
