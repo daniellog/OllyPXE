@@ -1110,11 +1110,11 @@ VIRTIO_COMPONENTS = ('NetKVM', 'vioscsi', 'viostor')
 
 WINPE_COMPONENTS = (
     ('intel-i219', '*i219*', 'e1d.inf'),
-    ('intel-e1r', '*e1r*', 'e1r.inf'),
+    ('intel-e1r', '*e1r*', 'e1r68x64.din'),
     ('intel-e2f', '*e2f*', 'e2f.inf'),
     ('realtek-pcie', '*rt640x64*', 'rt640x64.inf'),
     ('realtek-2.5g', '*rt25cx21x64*', 'rt25cx21x64.inf'),
-    ('intel-vmd', '*iaStorVD*', 'iaStorVD.inf'),
+    ('intel-vmd', ('*iaStorVD*', '*RstMw*'), 'RstMwService.exe'),
 )
 
 
@@ -1136,11 +1136,12 @@ def _extract_virtio_component(iso, component, dest):
 def _extract_cab_component(cab, pattern, dest):
     dest.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp())
+    args = list(pattern) if isinstance(pattern, (list, tuple)) else [pattern]
     try:
-        subprocess.run(['7z', 'e', '-y', '-r', f'-o{tmp}', str(cab), pattern],
+        subprocess.run(['7z', 'e', '-y', '-r', f'-o{tmp}', str(cab)] + args,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         for f in tmp.rglob('*'):
-            if f.is_file() and f.suffix.lower() in ('.inf', '.sys', '.cat', '.dll'):
+            if f.is_file() and f.suffix.lower() in ('.inf', '.sys', '.cat', '.dll', '.exe', '.din', '.bin'):
                 shutil.copy2(f, dest / f.name)
     except (subprocess.CalledProcessError, FileNotFoundError):
         pass
