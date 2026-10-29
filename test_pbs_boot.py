@@ -219,7 +219,7 @@ class BootTests(unittest.TestCase):
                     res = urlopen(base + '/api/drivers/catalog')
                     self.assertEqual(res.status, 200)
                     items = json.loads(res.read().decode())
-                    self.assertTrue(len(items) >= 6)
+                    self.assertTrue(len(items) >= 1)
                     virtio_item = next(it for it in items if it['filename'] == 'virtio-win.iso')
                     self.assertFalse(virtio_item['downloaded'])
 

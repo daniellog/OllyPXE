@@ -60,46 +60,6 @@ DEFAULT_DRIVER_CATALOG = [
         'url': 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso',
         'category': 'virtio',
     },
-    {
-        'name': 'WinPE 11 Driver Pack',
-        'vendor': 'Dell',
-        'desc': 'Dell WinPE 11 x64 drivers: Intel GbE/2.5GbE (e1r, e2f, i219), Realtek PCIe/2.5G, Intel VMD/RST.',
-        'filename': 'WinPE11.0-Drivers-A11-KHF4P.cab',
-        'url': 'https://downloads.dell.com/FOLDER15124725M/1/WinPE11.0-Drivers-A11-KHF4P.cab',
-        'category': 'winpe',
-    },
-    {
-        'name': 'WinPE 10 Driver Pack',
-        'vendor': 'Dell',
-        'desc': 'Dell WinPE 10 x64 drivers: Broadcom, Intel, Realtek network & storage controllers for Win 10/11.',
-        'filename': 'WinPE10.0-Drivers-A39-524P6.cab',
-        'url': 'https://downloads.dell.com/FOLDER14364021M/1/WinPE10.0-Drivers-A39-524P6.cab',
-        'category': 'winpe',
-    },
-    {
-        'name': 'WinPE 5.0 Driver Pack',
-        'vendor': 'Dell',
-        'desc': 'Dell WinPE 5.0 x64 drivers: Legacy Windows 8.1 / Server 2012 R2 support.',
-        'filename': 'WinPE5.0-Drivers-A10-2F5W2.CAB',
-        'url': 'https://downloads.dell.com/FOLDER04560673M/1/WinPE5.0-Drivers-A10-2F5W2.CAB',
-        'category': 'winpe',
-    },
-    {
-        'name': 'WinPE 4.0 Driver Pack',
-        'vendor': 'Dell',
-        'desc': 'Dell WinPE 4.0 x64 drivers: Legacy Windows 8 / Server 2012 support.',
-        'filename': 'WinPE4.0-Drivers-A06-F1YJC.CAB',
-        'url': 'https://downloads.dell.com/FOLDER03048988M/1/WinPE4.0-Drivers-A06-F1YJC.CAB',
-        'category': 'winpe',
-    },
-    {
-        'name': 'WinPE 3.0 Driver Pack',
-        'vendor': 'Dell',
-        'desc': 'Dell WinPE 3.0 x64 drivers: Legacy Windows 7 / Server 2008 R2 support.',
-        'filename': 'WinPE3.0-Drivers-A23-MJ53D.CAB',
-        'url': 'https://downloads.dell.com/FOLDER05323227M/1/WinPE3.0-Drivers-A23-MJ53D.CAB',
-        'category': 'winpe',
-    },
 ]
 
 def profile_category(profile):
@@ -2092,18 +2052,32 @@ class App(BaseHTTPRequestHandler):
                 if leaf=='winpeshl.ini': self.reply(200,'[LaunchApps]\r\n"cmd.exe","/k X:\\Windows\\System32\\startup.bat"\r\n'); return
                 if leaf=='startup.bat':
                     profile=next(p for p in profiles() if p['slug']==parts[2] and p['kind']=='windows')
-                    lines=['@echo off','wpeinit']
+                    lines=['@echo off','echo [OllyPXE] Initializing Windows PE...','wpeinit']
                     if profile.get('inject_drivers'):
-                        lines += [r'for /r X:\drivers %%I in (*.inf) do drvload "%%I"',
+                        lines += ['echo [OllyPXE] Loading injected drivers...',
+                                  r'for /r X:\drivers %%I in (*.inf) do drvload "%%I"',
                                   'wpeutil InitializeNetwork',
                                   'ipconfig /renew >nul 2>&1']
                     lines += [
+                        'echo [OllyPXE] Configuring LanmanWorkstation parameters...',
                         'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v AllowInsecureGuestAuth /t REG_DWORD /d 1 /f >nul 2>&1',
                         'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v EnableSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
                         'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v RequireSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
                         'net stop lanmanworkstation /y >nul 2>&1',
                         'net start lanmanworkstation >nul 2>&1',
                         'wpeutil WaitForNetwork',
+                        'echo [OllyPXE] Waiting for network carrier and IP configuration...',
+                        'set IP_WAIT=0',
+                        ':wait_ip',
+                        'ipconfig | findstr /i "IPv4" >nul 2>&1',
+                        'if not errorlevel 1 goto ip_ready',
+                        'set /a IP_WAIT+=1',
+                        'if %IP_WAIT% gtr 30 (echo [OllyPXE] Warning: No IPv4 address detected yet, attempting share map anyway...) & goto ip_ready',
+                        'timeout /t 1 /nobreak >nul 2>&1',
+                        'goto wait_ip',
+                        ':ip_ready',
+                        'ipconfig',
+                        'echo [OllyPXE] Connecting to install share on \\\\' + HOST + '\\isos...',
                         'set RETRY=0',
                         ':map_share',
                         f'net use Z: \\\\{HOST}\\isos /user:guest "" >nul 2>&1',
@@ -2111,16 +2085,18 @@ class App(BaseHTTPRequestHandler):
                         f'net use Z: \\\\{HOST}\\isos >nul 2>&1',
                         'if not errorlevel 1 goto share_mapped',
                         'set /a RETRY+=1',
-                        'if %RETRY% gtr 20 goto map_failed',
-                        'echo Waiting for network and install share...',
+                        'if %RETRY% gtr 30 goto map_failed',
+                        f'echo [OllyPXE] Waiting for install share (attempt %RETRY%/30)...',
                         'timeout /t 2 /nobreak >nul 2>&1',
                         'goto map_share',
                         ':map_failed',
+                        'echo [OllyPXE] Failed to map install share. Diagnostic net use output:',
                         f'net use Z: \\\\{HOST}\\isos /user:guest ""',
-                        'if errorlevel 1 echo Failed to map install share & pause & exit /b 1',
+                        'if errorlevel 1 echo [OllyPXE] Error: Failed to map install share & pause & exit /b 1',
                         ':share_mapped',
+                        'echo [OllyPXE] Share mapped successfully as Z:. Starting setup...',
                         f'Z:\\{parts[2]}\\setup.exe',
-                        'if errorlevel 1 echo Windows Setup failed & pause']
+                        'if errorlevel 1 echo [OllyPXE] Windows Setup exited with error & pause']
                     self.reply(200,'\r\n'.join(lines)+'\r\n'); return
                 if leaf in ('boot/bcd','boot/boot.sdi','sources/boot.wim'):
                     self.file(WINDOWS/parts[2]/leaf); return
