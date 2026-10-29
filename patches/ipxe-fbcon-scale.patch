@@ -1,5 +1,5 @@
 diff --git a/src/core/fbcon.c b/src/core/fbcon.c
-index 5d95ab7..d2669d8 100644
+index e07605470..97605cf0d 100644
 --- a/src/core/fbcon.c
 +++ b/src/core/fbcon.c
 @@ -156,10 +156,11 @@ static void fbcon_draw ( struct fbcon *fbcon, struct fbcon_text_cell *cell,
@@ -81,7 +81,73 @@ index 5d95ab7..d2669d8 100644
  	}
  }
  
-@@ -611,6 +621,9 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+@@ -528,16 +538,10 @@ static int fbcon_picture_init ( struct fbcon *fbcon,
+ 	struct fbcon_geometry *pixel = fbcon->pixel;
+ 	struct fbcon_picture *picture = &fbcon->picture;
+ 	size_t len;
+-	size_t indent;
+ 	size_t offset;
+-	const uint32_t *rgb;
+ 	uint32_t raw;
+ 	unsigned int x;
+ 	unsigned int y;
+-	unsigned int width;
+-	unsigned int height;
+-	int xgap;
+-	int ygap;
+ 	int rc;
+ 
+ 	/* Allocate buffer */
+@@ -550,33 +554,25 @@ static int fbcon_picture_init ( struct fbcon *fbcon,
+ 		goto err_umalloc;
+ 	}
+ 
+-	/* Centre picture on console */
+-	xgap = ( ( ( int ) ( pixel->width - pixbuf->width ) ) / 2 );
+-	ygap = ( ( ( int ) ( pixel->height - pixbuf->height ) ) / 2 );
+-	indent = ( ( ( ( ygap >= 0 ) ? ygap : 0 ) * pixel->stride ) +
+-		   ( ( ( xgap >= 0 ) ? xgap : 0 ) * pixel->len ) );
+-	width = pixbuf->width;
+-	if ( width > pixel->width )
+-		width = pixel->width;
+-	height = pixbuf->height;
+-	if ( height > pixel->height )
+-		height = pixel->height;
+-	DBGC ( fbcon, "FBCON %p picture is pixel %dx%d at [%d,%d),[%d,%d)\n",
+-	       fbcon, width, height, xgap, ( xgap + pixbuf->width ), ygap,
+-	       ( ygap + pixbuf->height ) );
+-
+-	/* Convert to frame buffer raw format */
++	DBGC ( fbcon, "FBCON %p picture scaled %dx%d -> %dx%d\n",
++	       fbcon, pixbuf->width, pixbuf->height, pixel->width,
++	       pixel->height );
++
++	/* Convert to frame buffer raw format, scaling to fill entire framebuffer.
++	 * ponytail: nearest-neighbor stretch distorts aspect ratio on non-16:9 displays;
++	 * add letterbox/pillarbox if aspect preservation is ever requested.
++	 */
+ 	memset ( picture->start, 0, len );
+-	for ( y = 0 ; y < height ; y++ ) {
+-		offset = ( indent + ( y * pixel->stride ) );
+-		rgb = pixbuf_pixel ( pixbuf, ( ( xgap < 0 ) ? -xgap : 0 ),
+-				     ( ( ( ygap < 0 ) ? -ygap : 0 ) + y ) );
+-		for ( x = 0 ; x < width ; x++ ) {
+-			raw = fbcon_colour ( fbcon, *rgb );
++	for ( y = 0 ; y < pixel->height ; y++ ) {
++		unsigned int src_y = ( ( y * pixbuf->height ) / pixel->height );
++		const uint32_t *src_row = pixbuf_pixel ( pixbuf, 0, src_y );
++		offset = ( y * pixel->stride );
++		for ( x = 0 ; x < pixel->width ; x++ ) {
++			unsigned int src_x = ( ( x * pixbuf->width ) / pixel->width );
++			raw = fbcon_colour ( fbcon, src_row[src_x] );
+ 			memcpy ( ( picture->start + offset ), &raw,
+ 				 pixel->len );
+ 			offset += pixel->len;
+-			rgb++;
+ 		}
+ 	}
+ 
+@@ -611,6 +607,9 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
  	unsigned int right;
  	unsigned int top;
  	unsigned int bottom;
@@ -90,11 +156,57 @@ index 5d95ab7..d2669d8 100644
 +	unsigned int char_height;
  	int rc;
  
- 	/* Validate configuration */
-@@ -663,10 +676,34 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
- 	fbcon->margin.bottom =
- 		( config->bottom + ( config->bottom ? bottom : 0 ) );
+ 	/* Initialise data structure */
+@@ -629,29 +628,65 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+ 	       virt_to_phys ( fbcon->start ),
+ 	       ( virt_to_phys ( fbcon->start ) + fbcon->len ) );
  
+-	/* Calculate margin.  If the actual screen size is larger than
+-	 * the requested screen size, then update the margins so that
+-	 * the margin remains relative to the requested screen size.
+-	 * (As an exception, if a zero margin was specified then treat
+-	 * this as meaning "expand to edge of actual screen".)
++	/* Calculate margin.  If a background picture is present, scale
++	 * margins proportionally to match the stretched picture geometry.
++	 * Otherwise, if actual screen size is larger than requested screen
++	 * size, update margins relative to requested screen size.
+ 	 */
+-	xgap = ( pixel->width - config->width );
+-	ygap = ( pixel->height - config->height );
+-	left = ( xgap / 2 );
+-	right = ( xgap - left );
+-	top = ( ygap / 2 );
+-	bottom = ( ygap - top );
+-	fbcon->margin.left = ( config->left + ( config->left ? left : 0 ) );
+-	fbcon->margin.right = ( config->right + ( config->right ? right : 0 ) );
+-	fbcon->margin.top = ( config->top + ( config->top ? top : 0 ) );
+-	fbcon->margin.bottom =
+-		( config->bottom + ( config->bottom ? bottom : 0 ) );
++	if ( config->pixbuf && config->pixbuf->width && config->pixbuf->height ) {
++		fbcon->margin.left = ( ( config->left * pixel->width ) /
++				       config->pixbuf->width );
++		fbcon->margin.right = ( ( config->right * pixel->width ) /
++					config->pixbuf->width );
++		fbcon->margin.top = ( ( config->top * pixel->height ) /
++				      config->pixbuf->height );
++		fbcon->margin.bottom = ( ( config->bottom * pixel->height ) /
++					 config->pixbuf->height );
++	} else {
++		xgap = ( ( pixel->width > config->width ) ?
++			 ( pixel->width - config->width ) : 0 );
++		ygap = ( ( pixel->height > config->height ) ?
++			 ( pixel->height - config->height ) : 0 );
++		left = ( xgap / 2 );
++		right = ( xgap - left );
++		top = ( ygap / 2 );
++		bottom = ( ygap - top );
++		fbcon->margin.left = ( config->left + ( config->left ? left : 0 ) );
++		fbcon->margin.right = ( config->right + ( config->right ? right : 0 ) );
++		fbcon->margin.top = ( config->top + ( config->top ? top : 0 ) );
++		fbcon->margin.bottom =
++			( config->bottom + ( config->bottom ? bottom : 0 ) );
++	}
++
 +	/* Determine font scale factor */
 +	scale_pct = 100;
 +	if ( config && config->scale ) {
@@ -118,16 +230,18 @@ index 5d95ab7..d2669d8 100644
 +
 +	fbcon->char_width = char_width;
 +	fbcon->char_height = char_height;
-+
+ 
  	/* Expand margin to accommodate whole characters */
  	width = ( pixel->width - fbcon->margin.left - fbcon->margin.right );
  	height = ( pixel->height - fbcon->margin.top - fbcon->margin.bottom );
--	if ( ( width < FBCON_CHAR_WIDTH ) || ( height < font->height ) ) {
-+	if ( ( width < char_width ) || ( height < char_height ) ) {
+-	if ( ( width < FBCON_CHAR_WIDTH ) ||
+-	     ( height < ( ( int ) font->height ) ) ) {
++	if ( ( width < ( ( int ) char_width ) ) ||
++	     ( height < ( ( int ) char_height ) ) ) {
  		DBGC ( fbcon, "FBCON %p has unusable character area "
  		       "[%d-%d),[%d-%d)\n", fbcon, fbcon->margin.left,
  		       ( pixel->width - fbcon->margin.right ),
-@@ -675,8 +712,8 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+@@ -660,8 +695,8 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
  		rc = -EINVAL;
  		goto err_margin;
  	}
@@ -138,7 +252,7 @@ index 5d95ab7..d2669d8 100644
  	fbcon->margin.left += ( xgap / 2 );
  	fbcon->margin.top += ( ygap / 2 );
  	fbcon->margin.right += ( xgap - ( xgap / 2 ) );
-@@ -685,10 +722,10 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
+@@ -670,10 +705,10 @@ int fbcon_init ( struct fbcon *fbcon, void *start,
  			  ( fbcon->margin.left * pixel->len ) );
  
  	/* Derive character geometry from pixel geometry */
@@ -154,7 +268,7 @@ index 5d95ab7..d2669d8 100644
  	       "[%d-%d),[%d-%d)\n", fbcon, fbcon->pixel->width,
  	       fbcon->pixel->height, fbcon->character.width,
 diff --git a/src/hci/commands/console_cmd.c b/src/hci/commands/console_cmd.c
-index 4eab06e..627397d 100644
+index 4eab06e7d..627397d0c 100644
 --- a/src/hci/commands/console_cmd.c
 +++ b/src/hci/commands/console_cmd.c
 @@ -67,6 +67,8 @@ static struct option_descriptor console_opts[] = {
@@ -167,7 +281,7 @@ index 4eab06e..627397d 100644
  		      struct console_options, picture, parse_string ),
  	OPTION_DESC ( "keep", 'k', no_argument,
 diff --git a/src/include/ipxe/console.h b/src/include/ipxe/console.h
-index 5e652a9..318b7cb 100644
+index 5e652a974..318b7cbee 100644
 --- a/src/include/ipxe/console.h
 +++ b/src/include/ipxe/console.h
 @@ -37,6 +37,8 @@ struct console_configuration {
@@ -180,7 +294,7 @@ index 5e652a9..318b7cb 100644
  	struct pixel_buffer *pixbuf;
  };
 diff --git a/src/include/ipxe/fbcon.h b/src/include/ipxe/fbcon.h
-index 75cda33..51b5e9d 100644
+index 75cda3390..51b5e9dc2 100644
 --- a/src/include/ipxe/fbcon.h
 +++ b/src/include/ipxe/fbcon.h
 @@ -147,6 +147,12 @@ struct fbcon {
