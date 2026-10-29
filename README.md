@@ -49,7 +49,10 @@ and SMB.
 3. The `olly-pxe` service serves the iPXE menu, the extracted kernels/initrds,
    the ISO files, and the admin UI.
 4. For Windows Setup, smbd exposes the extracted install media as a guest SMB
-   share; a WinPE script maps it and runs `setup.exe`.
+   share; a WinPE script maps it and runs `setup.exe`. The share sets
+   `acl allow execute always = yes` because extracted media is mode `0644` and
+   Samba otherwise maps Windows `GENERIC_EXECUTE` to the Unix `x` bit and denies
+   it, making `setup.exe` fail with `Access is denied.`
 
 ## Quick start
 
@@ -158,7 +161,7 @@ The scanner detects known layouts and gives each a tailored boot route:
 | `pbs-native`      | Proxmox Backup Server | kernel + initrd + ISO injected as `/proxmox.iso`         |
 | `linux-casper`    | Ubuntu, Linux Mint    | kernel + initrd, ISO fetched over HTTP (`iso-url`)       |
 | `clonezilla-live` | Clonezilla Live       | kernel + initrd, squashfs fetched over HTTP (`fetch=`)   |
-| `windows`         | Windows 10/11 Setup   | wimboot + WinPE maps the SMB share and runs `setup.exe`  |
+| `windows`         | Windows 10/11 Setup   | wimboot + WinPE maps the SMB share and runs `setup.exe` (`acl allow execute always = yes` is required) |
 
 **Any other ISO is importable.** With no known layout, the ISO falls back to
 `generic-iso`: iPXE boots it directly over HTTP (`sanboot http://<host>/isos/<file>.iso`)
@@ -223,7 +226,7 @@ Dockerfile         the single image used by all three services
 docker-compose.yml pxe + tftp + smb stack
 build-ipxe.sh      builds the TFTP iPXE boot binaries
 dnsmasq-pxe.conf   TFTP-only dnsmasq config (no DHCP/DNS)
-smb-pxe.conf       guest, read-only Samba share of Windows media
+smb-pxe.conf       guest, read-only Samba share of Windows media (execute allowed for setup.exe)
 embed.ipxe         source of the script embedded in the iPXE binaries
 assets/            brand assets baked into the image (logo, banner, menu bg)
 .env.example       documented configuration template
