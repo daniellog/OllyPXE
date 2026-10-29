@@ -215,7 +215,7 @@ index e07605470..97605cf0d 100644
 +		else
 +			scale_pct = config->scale;
 +	} else if ( pixel->width >= 1600 && pixel->height >= 900 ) {
-+		scale_pct = 135;
++		scale_pct = 200;
 +	}
 +	if ( scale_pct < 50 )
 +		scale_pct = 50;

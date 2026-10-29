@@ -1704,7 +1704,7 @@ class App(BaseHTTPRequestHandler):
             lines=['#!ipxe',
                    'iseq ${platform} efi && goto console-efi || goto console-bios',
                    ':console-efi',
-                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --left 470 --right 40 --top 76 --bottom 64 || goto console-bios',
+                   f'console --picture http://{HOST}:{PORT}/assets/menu.png --scale 2 --left 470 --right 40 --top 76 --bottom 64 || goto console-bios',
                    'goto menu',
                    ':console-bios',
                    bios_console]
