@@ -294,7 +294,7 @@ class BootTests(unittest.TestCase):
                 image_low = urlopen(base + '/assets/menu-low.png')
                 self.assertEqual(image_low.headers.get('Content-Type'), 'image/png')
                 self.assertTrue(image_low.read(8).startswith(b'\x89PNG'))
-                self.assertIn('choose --default local --timeout 60000 selected', menu)
+                self.assertIn('choose --default local --timeout 30000 selected', menu)
                 self.assertIn('choose --default iso-pbs selected || goto local', menu)
                 self.assertIn('choose --default local selected || goto local', menu)
                 self.assertIn('item iso-pbs PBS', menu)
@@ -309,7 +309,7 @@ class BootTests(unittest.TestCase):
                         self.assertTrue(line.endswith(' ||'))
                 with patch.object(pxe, 'profiles', return_value=[]):
                     empty = urlopen(base + '/boot.ipxe').read().decode()
-                self.assertIn('choose --default local --timeout 60000 selected', empty)
+                self.assertIn('choose --default local --timeout 30000 selected', empty)
                 self.assertIn('No enabled ISO installers', empty)
                 with patch.object(pxe, 'profiles', return_value=[dict(profile, enabled=False)]):
                     disabled = urlopen(base + '/boot.ipxe').read().decode()

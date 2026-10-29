@@ -141,7 +141,7 @@ def generate_1080p():
         ("Mode", "iPXE 1080p Framebuffer"),
         ("Portal", "ollypxe.example.com"),
         ("Protocol", "HTTP & TFTP / SANBOOT"),
-        ("Default", "Local HDD / SSD (15s)"),
+        ("Default", "Local HDD / SSD (30s)"),
     ]
     sty = stat_y + 12
     for lbl, val in stats:
@@ -267,7 +267,7 @@ def generate_low():
         ("Host", "192.0.2.53:16001"),
         ("Mode", "1024x768 Framebuffer"),
         ("Portal", "ollypxe.example.com"),
-        ("Default", "Local Disk (15s)"),
+        ("Default", "Local Disk (30s)"),
     ]
     sty = stat_y + 8
     for lbl, val in stats:

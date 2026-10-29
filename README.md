@@ -118,7 +118,7 @@ console background (logo top-centre on the web UI palette), with the text area
 below it.
 
 The **Settings** page (admins) edits the boot-menu options stored in
-`settings.json` and served by `/api/settings`: boot timeout (default 60000 ms),
+`settings.json` and served by `/api/settings`: boot timeout (default 30000 ms),
 non-UEFI console resolution (default `1920x1080`), colour depth and palette
 colours. UEFI clients always use the native GOP framebuffer; the resolution
 setting is the fallback for legacy BIOS / non-UEFI consoles.

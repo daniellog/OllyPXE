@@ -318,7 +318,7 @@ SESSION_TTL = 8 * 60 * 60
 AUTH_FAIL_LOG = {}
 AUTH_FAIL_DEBOUNCE_SEC = 60
 DEFAULT_SETTINGS = {
-    'menu_timeout_ms': 60000,
+    'menu_timeout_ms': 30000,
     'menu_resolution': '1920x1080',
     'colour_depth': '',
     'menu_colour': '0x0b1220',
@@ -1919,7 +1919,7 @@ class App(BaseHTTPRequestHandler):
             record_boot(self.client_address[0], 'iPXE menu')
             items=[p for p in profiles() if p.get('enabled')]
             settings=load_settings()
-            timeout=max(0, int(settings.get('menu_timeout_ms', 60000)))
+            timeout=max(0, int(settings.get('menu_timeout_ms', 30000)))
             res=settings.get('menu_resolution', '').strip()
             depth=settings.get('colour_depth', '').strip()
             fallback=''
