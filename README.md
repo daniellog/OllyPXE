@@ -125,7 +125,7 @@ All runtime variables are loaded from `.env` in the project root:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.0.2.53`). |
+| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.168.1.50`). |
 | `OLLY_PXE_PORT` | `16001` | External HTTP service port. |
 | `OLLY_PXE_USER` | `admin` | Bootstrap administrator username. |
 | `OLLY_PXE_PASSWORD` | *(Required)* | Bootstrap administrator password. |
@@ -160,13 +160,122 @@ docker compose up -d --build
 curl -fsS http://127.0.0.1:16001/healthz
 ```
 
-### 4. DHCP Configuration
+### 4. DHCP Server Configuration
 
-Point your network DHCP server (e.g., OPNsense) to OllyPXE:
+OllyPXE does not run an authoritative DHCP server. Configure your existing network router or DHCP server with TFTP pointer (`next-server` / Option 66) and boot file options (`bootfile-name` / Option 67) based on client architecture (Option 93).
 
-- **Next Server (TFTP Server / Option 66)**: `192.0.2.53`
-- **BIOS Boot Filename (Option 67)**: `undionly.kpxe`
-- **UEFI Boot Filename (Option 67)**: `ipxe.efi`
+Replace `<tftp-server-ip>` with the IP address of the machine hosting OllyPXE.
+
+#### Option Architecture Mapping (RFC 4578)
+
+| Architecture Code | Client Environment | Boot File |
+| :--- | :--- | :--- |
+| `00:00` | Intel x86PC (Legacy BIOS) | `undionly.kpxe` |
+| `00:06` | EFI 32-bit (IA32) | `ipxe.efi` |
+| `00:07` | EFI x86-64 (BC) | `ipxe.efi` |
+| `00:09` | EFI x86-64 (x86-64 EFI) | `ipxe.efi` |
+| `00:0b` | EFI ARM 64-bit | `ipxe.efi` |
+
+---
+
+#### OPNsense / pfSense
+
+1. Navigate to **Services** → **DHCPv4** → select your LAN/VLAN interface.
+2. Scroll to **Network Booting** and click **Advanced** / enable network booting.
+3. Configure the following fields:
+   - **Next Server**: `<tftp-server-ip>`
+   - **Default BIOS filename**: `undionly.kpxe`
+   - **UEFI 32 bit filename**: `ipxe.efi`
+   - **UEFI 64 bit filename**: `ipxe.efi`
+   - **ARM 64 bit filename**: `ipxe.efi`
+4. Save and Apply Changes.
+
+---
+
+#### dnsmasq / OpenWrt
+
+Add to `/etc/dnsmasq.conf` or `/etc/config/dhcp`:
+
+```ini
+# Match client architecture (Option 93)
+dhcp-match=set:bios,option:client-arch,0
+dhcp-match=set:efi32,option:client-arch,6
+dhcp-match=set:efi64,option:client-arch,7
+dhcp-match=set:efi64,option:client-arch,9
+dhcp-match=set:arm64,option:client-arch,11
+
+# Serve matching iPXE bootloader from TFTP server
+dhcp-boot=tag:bios,undionly.kpxe,,<tftp-server-ip>
+dhcp-boot=tag:efi32,ipxe.efi,,<tftp-server-ip>
+dhcp-boot=tag:efi64,ipxe.efi,,<tftp-server-ip>
+dhcp-boot=tag:arm64,ipxe.efi,,<tftp-server-ip>
+```
+
+---
+
+#### ISC DHCP (`dhcpd.conf`)
+
+Add architecture switching logic to your subnet definition:
+
+```conf
+option arch code 93 = unsigned integer 16;
+
+subnet 192.168.1.0 netmask 255.255.255.0 {
+  range 192.168.1.100 192.168.1.200;
+  next-server <tftp-server-ip>;
+
+  if option arch = 00:07 or option arch = 00:09 {
+    filename "ipxe.efi";
+  } elsif option arch = 00:06 {
+    filename "ipxe.efi";
+  } elsif option arch = 00:0b {
+    filename "ipxe.efi";
+  } else {
+    filename "undionly.kpxe";
+  }
+}
+```
+
+---
+
+#### Kea DHCP (`kea-dhcp4.conf`)
+
+```json
+{
+  "Dhcp4": {
+    "client-classes": [
+      {
+        "name": "uefi-x64",
+        "test": "substring(option[93].hex, 2, 2) == 0x0007 or substring(option[93].hex, 2, 2) == 0x0009",
+        "next-server": "<tftp-server-ip>",
+        "boot-file-name": "ipxe.efi"
+      },
+      {
+        "name": "legacy-bios",
+        "test": "substring(option[93].hex, 2, 2) == 0x0000",
+        "next-server": "<tftp-server-ip>",
+        "boot-file-name": "undionly.kpxe"
+      }
+    ]
+  }
+}
+```
+
+---
+
+#### MikroTik RouterOS
+
+```routeros
+# Define DHCP Option 66 (TFTP Server) and Option 67 (Boot File)
+/ip dhcp-server option
+add code=66 name=tftp-server value="'<tftp-server-ip>'"
+add code=67 name=bootfile-bios value="'undionly.kpxe'"
+add code=67 name=bootfile-uefi value="'ipxe.efi'"
+
+# Set default bootfile on DHCP network
+/ip dhcp-server network
+set [find address="192.168.1.0/24"] next-server=<tftp-server-ip> boot-file-name=ipxe.efi
+```
 
 ---
 
