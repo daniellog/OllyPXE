@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import hmac
 import html
+import io
 import ipaddress
 import json
 import os
@@ -910,6 +911,8 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
             meta.update(adapter='clonezilla-live', boot_args=args)
     elif 'casper/vmlinuz' in paths and ('casper/initrd' in paths or 'casper/initrd.lz' in paths):
         meta['adapter'] = 'linux-casper'
+    elif 'images/pxeboot/vmlinuz' in paths and 'images/pxeboot/initrd.img' in paths and ('LiveOS/squashfs.img' in paths or _is_bazzite(header.get('volume') or '')):
+        meta['adapter'] = 'dracut-cifs'
     layout_adapter = meta['adapter']
     meta.update(media_capability(paths, read, scripts or {}, notes or []))
     meta['adapter_status'] = 'candidate-needs-validation'
@@ -920,6 +923,9 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         meta['adapter_status'] = 'supported-static'
     elif layout_adapter in ('linux-casper', 'clonezilla-live') and meta['injection_state'] == 'not-required':
         meta['adapter_status'] = 'supported-static'
+    elif layout_adapter == 'dracut-cifs':
+        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Dracut live ISO loopback via guest CIFS share.')
+        meta['evidence'].append('images/pxeboot/{vmlinuz,initrd.img} + LiveOS/squashfs.img: dracut live CIFS loopback layout')
     else:
         meta['adapter'] = 'generic-iso'
         if layout_adapter == 'unsupported':
@@ -927,7 +933,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     meta['boot_verification'] = 'Not hardware-verified by static inspection'
     if layout_adapter == 'clonezilla-live' and meta['adapter'] == 'clonezilla-live':
         meta['evidence'].append('syslinux/isolinux.cfg: KMS live/vmlinuz entry (default fallback); interactive Clonezilla args preserved, initrd path replaced for PXE')
-    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper') else 'generic-iso'
+    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs') else 'generic-iso'
 
     info = read('.disk/info') if '.disk/info' in paths else None
     treeinfo = read('.treeinfo') if '.treeinfo' in paths else None
@@ -995,6 +1001,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         if match: meta.update(os='Alpine Linux', version=match.group(1), source='.alpine-release', confidence='high')
 
     vol = (header.get('volume') or '').strip()
+    if vol: meta['volume'] = vol
     if meta['os'] == 'unknown' and vol:
         identity = _volume_identity(vol)
         if identity:
@@ -1384,6 +1391,12 @@ def import_iso(filename, inject_drivers=False):
         task(filename,'working','Extracting Linux initrd...',75)
         key = 'casper/initrd' if 'casper/initrd' in paths else 'casper/initrd.lz'
         extract_one(iso, paths[key], target/'initrd')
+    elif kind == 'dracut-cifs':
+        target = BOOT / slug
+        task(filename,'working','Extracting Dracut kernel...',40)
+        extract_one(iso, paths['images/pxeboot/vmlinuz'], target/'vmlinuz')
+        task(filename,'working','Extracting Dracut initrd...',75)
+        extract_one(iso, paths['images/pxeboot/initrd.img'], target/'initrd')
     elif kind == 'generic-iso':
         task(filename,'working','Registering direct ISO boot...',75)
     else:
@@ -1391,6 +1404,7 @@ def import_iso(filename, inject_drivers=False):
     profile = dict(slug=slug, filename=filename, kind=kind, title=iso.stem, enabled=True)
     if injected: profile['inject_drivers'] = True
     if kind == 'clonezilla-live': profile['args'] = meta['boot_args']
+    if kind == 'dracut-cifs': profile['volume'] = meta.get('volume') or 'Bazzite-Live'
     with LOCK:
         save([p for p in profiles() if p['slug'] != slug] + [profile])
         items = metadata(); items[filename] = meta; save_metadata(items)
@@ -1603,7 +1617,7 @@ def fetch_driver_url(url, filename=None):
     return name
 
 def support_label(kind):
-    return {'windows':'Windows Setup (wimboot)','linux-casper':'Linux casper','clonezilla-live':'Clonezilla Live (HTTP squashfs)','pve-native':'Proxmox VE (native)','pbs-native':'Proxmox Backup Server (native)','pbs-iscsi':'Proxmox Backup Server (native)','generic-iso':'Direct ISO boot (sanboot)'}.get(kind,'unsupported' if kind=='unsupported' else 'not detected')
+    return {'windows':'Windows Setup (wimboot)','linux-casper':'Linux casper','clonezilla-live':'Clonezilla Live (HTTP squashfs)','pve-native':'Proxmox VE (native)','pbs-native':'Proxmox Backup Server (native)','pbs-iscsi':'Proxmox Backup Server (native)','dracut-cifs':'Dracut Live (CIFS loopback)','generic-iso':'Direct ISO boot (sanboot)'}.get(kind,'unsupported' if kind=='unsupported' else 'not detected')
 
 
 BOOT_METHOD = {
@@ -1613,6 +1627,7 @@ BOOT_METHOD = {
     'pve-native': 'Loads installation media into memory',
     'linux-casper': 'Downloads installation media over the network',
     'clonezilla-live': 'Downloads installation media over the network',
+    'dracut-cifs': 'Mounts ISO via CIFS share and attaches loopback',
     'generic-iso': 'Boots the ISO directly over the network (HTTP, block device)',
 }
 
@@ -1637,6 +1652,8 @@ def boot_method_line(kind, m):
         ram = f"boot.wim ~{m['boot_wim_size']} MiB is loaded into RAM"
     elif kind in ('pbs-native', 'pbs-iscsi', 'pve-native'):
         ram = 'ISO is loaded into RAM by initrd injection'
+    elif kind == 'dracut-cifs':
+        ram = 'Kernel and initrd loaded into RAM; ISO streamed over SMB'
     return text + ((' · ' + ram) if ram else '')
 
 
@@ -1783,9 +1800,116 @@ def boot_script(profile):
     if profile['kind'] == 'clonezilla-live':
         args = profile['args']
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+    if profile['kind'] == 'dracut-cifs':
+        vol = profile.get('volume') or 'Bazzite-Live'
+        args = profile.get('args', f"root=live:CDLABEL={vol} rd.neednet=1 ip=dhcp cifsiso=//{HOST}/raw-isos/{profile['filename']} quiet")
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
         return '\n'.join(['#!ipxe',f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed',f'initrd {base}/bootfiles/{slug}/initrd || goto failed',f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed','boot || goto failed',':failed','shell',''])
     return '\n'.join(['#!ipxe',f'kernel {base}/assets/wimboot || goto failed',f'initrd {base}/windows/{slug}/winpeshl.ini winpeshl.ini || goto failed',f'initrd {base}/windows/{slug}/startup.bat startup.bat || goto failed',f'initrd {base}/windows/{slug}/boot/bcd BCD || goto failed',f'initrd {base}/windows/{slug}/boot/boot.sdi boot.sdi || goto failed',f'initrd {base}/windows/{slug}/sources/boot.wim boot.wim || goto failed','boot || goto failed',':failed','shell',''])
+
+
+_DRACUT_HOOK_CPIO = None
+
+
+def dracut_cifs_hook_cpio():
+    global _DRACUT_HOOK_CPIO
+    if _DRACUT_HOOK_CPIO is not None:
+        return _DRACUT_HOOK_CPIO
+
+    script = b'''#!/bin/sh
+type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
+type info >/dev/null 2>&1 || info() { echo "$@"; }
+type warn >/dev/null 2>&1 || warn() { echo "$@" >&2; }
+
+[ -e /run/cifs-iso-attached ] && exit 0
+
+cifsiso=$(getarg cifsiso=)
+[ -z "$cifsiso" ] && exit 0
+
+share="${cifsiso%/*}"
+isofile="${cifsiso##*/}"
+
+info "OllyPXE: Mounting CIFS share $share..."
+mkdir -p /run/cifs-iso
+if ! mount.cifs "$share" /run/cifs-iso -o ro,guest,vers=3.0,sec=none 2>/dev/null; then
+    if ! mount.cifs "$share" /run/cifs-iso -o ro,guest; then
+        warn "OllyPXE: Failed to mount CIFS share $share"
+        exit 1
+    fi
+fi
+
+isopath="/run/cifs-iso/$isofile"
+if [ ! -f "$isopath" ]; then
+    warn "OllyPXE: ISO $isofile not found in $share"
+    exit 1
+fi
+
+info "OllyPXE: Attaching loop device for $isopath..."
+modprobe loop 2>/dev/null || true
+loopdev=$(losetup -f --show -r "$isopath")
+if [ -z "$loopdev" ]; then
+    warn "OllyPXE: losetup failed for $isopath"
+    exit 1
+fi
+
+info "OllyPXE: Attached $isopath as $loopdev"
+touch /run/cifs-iso-attached
+udevadm trigger --action=add "$loopdev" 2>/dev/null || true
+udevadm settle 2>/dev/null || true
+'''
+
+    out = io.BytesIO()
+    ino = 1
+
+    def write_entry(path, data, mode):
+        nonlocal ino
+        path_b = path.encode('utf-8') + b'\0'
+        namesize = len(path_b)
+        filesize = len(data)
+        hdr = (
+            f"070701{ino:08x}{mode:08x}00000000000000000000000100000000"
+            f"{filesize:08x}00000000000000000000000000000000{namesize:08x}00000000"
+        ).encode('ascii')
+        out.write(hdr)
+        out.write(path_b)
+        if (110 + namesize) % 4:
+            out.write(b'\0' * (4 - ((110 + namesize) % 4)))
+        if filesize > 0:
+            out.write(data)
+            if filesize % 4:
+                out.write(b'\0' * (4 - (filesize % 4)))
+        ino += 1
+
+    dirs = [
+        'var',
+        'var/lib',
+        'var/lib/dracut',
+        'var/lib/dracut/hooks',
+        'var/lib/dracut/hooks/initqueue',
+        'var/lib/dracut/hooks/initqueue/online',
+        'var/lib/dracut/hooks/initqueue/settled',
+    ]
+    for d in dirs:
+        write_entry(d, b'', 0o040755)
+
+    write_entry('var/lib/dracut/hooks/initqueue/online/01-cifs-iso.sh', script, 0o100755)
+    write_entry('var/lib/dracut/hooks/initqueue/settled/01-cifs-iso.sh', script, 0o100755)
+
+    trailer = b'TRAILER!!!\0'
+    hdr = f"0707010000000000000000000000000000000000000001000000000000000000000000000000000000000000000000{len(trailer):08x}00000000".encode('ascii')
+    out.write(hdr)
+    out.write(trailer)
+    if (110 + len(trailer)) % 4:
+        out.write(b'\0' * (4 - ((110 + len(trailer)) % 4)))
+
+    pad = (512 - (out.tell() % 512)) % 512
+    if pad:
+        out.write(b'\0' * pad)
+
+    _DRACUT_HOOK_CPIO = out.getvalue()
+    return _DRACUT_HOOK_CPIO
+
 
 class App(BaseHTTPRequestHandler):
     server_version = 'OllyPXE/1.0'
@@ -2036,6 +2160,7 @@ class App(BaseHTTPRequestHandler):
             if p: record_boot(self.client_address[0], p.get('name') or p.get('filename') or slug)
             self.reply(200,boot_script(p)) if p else self.send_error(404); return
         if path=='/assets/wimboot': self.file(ASSETS/'wimboot'); return
+        if path=='/assets/dracut-cifs-hook.cpio': self.reply(200, dracut_cifs_hook_cpio(), 'application/x-cpio'); return
         if path=='/assets/logo.png': self.file(Path('/app/assets/logo.png'),'image/png'); return
         if path=='/assets/banner.png': self.file(Path('/app/assets/banner.png'),'image/png'); return
         if path=='/assets/menu.png': self.file(Path(__file__).with_name('assets')/'menu.png','image/png'); return

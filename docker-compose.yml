@@ -75,6 +75,7 @@ services:
       - "445:445"
     volumes:
       - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
+      - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos:ro"
     networks: [pxe]
 
 networks:

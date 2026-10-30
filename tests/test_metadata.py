@@ -33,6 +33,15 @@ FIXTURES = {
         header={'volume':'Bazzite-Live'},
         files={},
     ),
+    'bazzite': dict(
+        paths={
+            'images/pxeboot/vmlinuz': 'images/pxeboot/vmlinuz',
+            'images/pxeboot/initrd.img': 'images/pxeboot/initrd.img',
+            'LiveOS/squashfs.img': 'LiveOS/squashfs.img',
+        },
+        header={'volume': 'Bazzite-Live'},
+        files={},
+    ),
     'proxmox_ve': dict(
         paths={'boot/linux26':'boot/linux26','boot/initrd.img':'boot/initrd.img','.disk/info':'.disk/info'},
         header={'volume':'PVE'},
@@ -87,6 +96,17 @@ class DetectTests(unittest.TestCase):
         self.assertEqual(m['version'], 'unknown')
         self.assertEqual(m['minimum_client_version'], '9458.0')
         self.assertEqual(m['confidence'], 'low')
+
+    def test_bazzite_dracut_cifs_adapter(self):
+        m = detect('bazzite')
+        self.assertEqual(m['adapter'], 'dracut-cifs')
+        self.assertEqual(m['adapter_status'], 'supported-static')
+        self.assertFalse(m['injection'])
+        self.assertEqual(m['injection_state'], 'not-required')
+        self.assertEqual(m['os'], 'Bazzite')
+        self.assertEqual(m['version'], 'rolling release')
+        self.assertEqual(m['source'], 'volume-label')
+        self.assertEqual(m['confidence'], 'medium')
 
     def test_unknown_volume_label_falls_back_to_generic(self):
         m = detect('unknown')

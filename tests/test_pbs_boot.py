@@ -25,6 +25,23 @@ class BootTests(unittest.TestCase):
             self.assertNotIn('iscsi:', script)
             self.assertLess(script.index('/bootfiles/pbs/initrd'), script.index('/isos/pbs.iso'))
 
+    def test_dracut_cifs_boot_script(self):
+        profile = dict(kind='dracut-cifs', slug='bazzite', filename='bazzite.iso', volume='Bazzite-Live')
+        script = pxe.boot_script(profile)
+        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/bazzite/vmlinuz root=live:CDLABEL=Bazzite-Live rd.neednet=1 ip=dhcp cifsiso=//{pxe.HOST}/raw-isos/bazzite.iso quiet || goto failed', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/bazzite/initrd || goto failed', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/assets/dracut-cifs-hook.cpio || goto failed', script)
+        self.assertIn('boot || goto failed', script)
+
+    def test_dracut_cifs_cpio_hook(self):
+        data = pxe.dracut_cifs_hook_cpio()
+        self.assertTrue(data.startswith(b'070701'))
+        self.assertIn(b'var/lib/dracut/hooks/initqueue/online/01-cifs-iso.sh', data)
+        self.assertIn(b'var/lib/dracut/hooks/initqueue/settled/01-cifs-iso.sh', data)
+        self.assertIn(b'mount.cifs', data)
+        self.assertIn(b'TRAILER!!!', data)
+        self.assertEqual(len(data) % 512, 0)
+
     def test_live_route_validation(self):
         import tempfile
         from pathlib import Path
