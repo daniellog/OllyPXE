@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -297,7 +298,7 @@ class BootTests(unittest.TestCase):
                 base = f'http://127.0.0.1:{server.server_port}'
                 menu = urlopen(base + '/boot.ipxe').read().decode()
                 self.assertIn(':mode-select', menu)
-                self.assertIn('choose --timeout 30000 --default mode-1080p display_mode || goto mode-1080p', menu)
+                self.assertIn('choose --timeout 10000 --default mode-1080p display_mode || goto mode-1080p', menu)
                 self.assertIn(':mode-1080p', menu)
                 self.assertIn(':mode-low', menu)
                 self.assertIn(f'console --x 1024 --y 768 --picture http://{pxe.HOST}:{pxe.PORT}/assets/menu-low.png --scale 1 --left 300 --right 24 --top 54 --bottom 44 ||', menu)
@@ -352,6 +353,37 @@ class BootTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
                 server.server_close()
+
+    def test_custom_settings_in_ipxe_menu(self):
+        profile = dict(kind='pbs-native', slug='pbs', filename='pbs.iso', title='PBS', enabled=True)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        custom_settings = {
+            'mode_timeout_ms': 5000,
+            'default_mode': 'mode-low',
+            'menu_timeout_ms': 15000,
+            'default_entry': 'iso-pbs',
+        }
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(pxe, 'profiles', return_value=[profile]), \
+             patch.object(pxe, 'iso_names', return_value=[]), \
+             patch.object(pxe.App, 'auth', return_value=True), \
+             patch.object(pxe, 'SETTINGS', Path(directory) / 'settings.json'):
+            (Path(directory) / 'settings.json').write_text(json.dumps(custom_settings))
+            thread.start()
+            try:
+                base = f'http://127.0.0.1:{server.server_port}'
+                menu = urlopen(base + '/boot.ipxe').read().decode()
+                self.assertIn('Display mode (boots 1024x768 default in 5s):', menu)
+                self.assertIn('item --key 2 mode-low    [2] OllyPXE Lower Resolution Menu (1024x768) (Default)', menu)
+                self.assertIn('choose --timeout 5000 --default mode-low display_mode || goto mode-low', menu)
+                self.assertIn('choose --default iso-pbs --timeout 15000 selected || goto iso-pbs', menu)
+                self.assertIn('item iso-pbs PBS (default)', menu)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
 
 
 if __name__ == '__main__':

@@ -133,6 +133,22 @@ All runtime variables are loaded from `.env` in the project root:
 | `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Host storage directory for ISO images. |
 | `OLLY_DOCKER_LOG_DIR` | `/var/lib/docker/containers` | Host Docker log directory for UI log streaming. |
 
+### Boot Menu & Display Settings
+
+Persistent iPXE boot console configuration managed via Web UI (`#settings`) or `/api/settings` (`settings.json` in data directory):
+
+| Setting | Default | Purpose |
+| :--- | :--- | :--- |
+| `mode_timeout_ms` | `10000` | Display mode menu selection countdown in milliseconds (10s). |
+| `default_mode` | `mode-1080p` | Default display mode (`mode-1080p`, `mode-low`, `mode-text`). |
+| `menu_timeout_ms` | `30000` | Main boot menu selection countdown in milliseconds (30s). |
+| `default_entry` | `local` | Default boot entry identifier (`local`, `firmware`, or ISO slug). |
+| `menu_resolution` | *(empty)* | Fallback resolution for legacy BIOS consoles (e.g. `1024x768`). |
+| `colour_depth` | *(empty)* | Console colour depth (0-32). |
+| `menu_colour` | *(empty)* | Hex menu background colour (`0xRRGGBB`). |
+| `highlight_colour` | *(empty)* | Hex menu selection highlight colour (`0xRRGGBB`). |
+| `text_colour` | *(empty)* | Hex menu text colour (`0xRRGGBB`). |
+
 ---
 
 ## Quick Start

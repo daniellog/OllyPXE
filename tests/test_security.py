@@ -253,7 +253,7 @@ class SecurityTests(unittest.TestCase):
             pxe.create_user('read-only', 'read-only-password', role='user')
             admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
             user = 'Basic ' + base64.b64encode(b'read-only:read-only-password').decode()
-            body = json.dumps({'menu_timeout_ms': 60000})
+            body = json.dumps({'menu_timeout_ms': 60000, 'mode_timeout_ms': 5000, 'default_mode': 'mode-low', 'default_entry': 'firmware'})
             conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
             conn.request('POST', '/api/settings', body, {'Content-Type': 'application/json', 'Authorization': user})
             response = conn.getresponse(); self.assertEqual(response.status, 403); response.read(); conn.close()
@@ -261,8 +261,16 @@ class SecurityTests(unittest.TestCase):
             conn.request('POST', '/api/settings', body, {'Content-Type': 'application/json', 'Authorization': admin})
             response = conn.getresponse(); result = response.read(); conn.close()
             self.assertEqual(response.status, 200)
-            self.assertEqual(json.loads(result)['menu_timeout_ms'], 60000)
-            self.assertEqual(json.loads((Path(directory) / 'settings.json').read_text())['menu_timeout_ms'], 60000)
+            saved = json.loads(result)
+            self.assertEqual(saved['menu_timeout_ms'], 60000)
+            self.assertEqual(saved['mode_timeout_ms'], 5000)
+            self.assertEqual(saved['default_mode'], 'mode-low')
+            self.assertEqual(saved['default_entry'], 'firmware')
+            disk = json.loads((Path(directory) / 'settings.json').read_text())
+            self.assertEqual(disk['menu_timeout_ms'], 60000)
+            self.assertEqual(disk['mode_timeout_ms'], 5000)
+            self.assertEqual(disk['default_mode'], 'mode-low')
+            self.assertEqual(disk['default_entry'], 'firmware')
 
     def test_settings_cookie_post_requires_csrf(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -285,6 +293,10 @@ class SecurityTests(unittest.TestCase):
             pxe.create_user('olly-admin', 'local-admin-password')
             admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
             for payload, error in (
+                ({'mode_timeout_ms': -5}, '0-3600000'),
+                ({'mode_timeout_ms': 99999999}, '0-3600000'),
+                ({'default_mode': 'mode-invalid'}, 'must be one of'),
+                ({'default_entry': 'invalid;entry'}, 'valid identifier'),
                 ({'menu_timeout_ms': 99999999}, '0-3600000'),
                 ({'menu_resolution': 'banana'}, 'WIDTHxHEIGHT'),
                 ({'colour_depth': '99'}, '0-32'),
