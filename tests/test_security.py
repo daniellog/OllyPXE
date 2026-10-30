@@ -1,6 +1,7 @@
 import base64
 import http.client
 import json
+import sys
 import tempfile
 import threading
 import unittest
@@ -9,6 +10,10 @@ from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import urlopen
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import olly_pxe as pxe
 

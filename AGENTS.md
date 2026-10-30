@@ -110,5 +110,29 @@ Deploy verified changes from the repository to the live network boot container o
 Run regression tests before committing or submitting pull requests:
 
 ```bash
-python3 -m unittest -v test_metadata test_security test_pbs_boot
+python3 -m unittest discover -s tests -v
 ```
+
+---
+
+## Security & Scanning Tooling (CI/CD)
+
+The project enforces zero-external-pip dependencies at runtime, but uses standard security analysis and linting in CI pipelines and pre-release audits:
+
+- **SAST (Bandit)**: Scans for shell injection, unsafe deserialization, and insecure stdlib usage:
+  ```bash
+  bandit -r olly_pxe.py generate_menu_png.py -ll
+  ```
+- **Linter & Style (Ruff)**: Fast Python linting and syntax validation:
+  ```bash
+  ruff check .
+  ```
+- **Secret Detection (Gitleaks)**: Scans commit history and working tree for accidental credentials or private tokens:
+  ```bash
+  gitleaks detect --no-git
+  ```
+- **Container & Dockerfile Security (Hadolint / Trivy)**: Verifies container build definitions and scans base images:
+  ```bash
+  hadolint Dockerfile
+  trivy image olly-pxe:latest
+  ```

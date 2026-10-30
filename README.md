@@ -295,5 +295,16 @@ set [find address="192.168.1.0/24"] next-server=<tftp-server-ip> boot-file-name=
 Run the test suite:
 
 ```bash
-python3 -m unittest -v test_metadata test_security test_pbs_boot
+python3 -m unittest discover -s tests -v
 ```
+
+### Security & Quality Scanning
+
+OllyPXE maintains a strict zero-dependency standard library design for its runtime, while utilizing static analysis and security scanning tools during development and CI/CD:
+
+| Tool | Focus | Command |
+| :--- | :--- | :--- |
+| **Bandit** | Static Application Security Testing (SAST) | `bandit -r olly_pxe.py generate_menu_png.py -ll` |
+| **Ruff** | Python linting and code quality | `ruff check .` |
+| **Gitleaks** | Secret and credential leak detection | `gitleaks detect --no-git` |
+| **Hadolint / Trivy** | Container definition & vulnerability scanning | `hadolint Dockerfile` |

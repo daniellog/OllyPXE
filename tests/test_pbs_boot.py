@@ -1,11 +1,17 @@
 import json
 import subprocess
+import sys
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 from urllib.request import urlopen
 import urllib.request
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import olly_pxe as pxe
 
@@ -323,7 +329,8 @@ class BootTests(unittest.TestCase):
                 page = page.replace('<section', cell + '<section', 1)
                 script = page.split('<script>', 1)[1].split('</script>', 1)[0]
                 subprocess.run(['node', '--check'], input=script, text=True, check=True)
-                subprocess.run(['node', 'test_navigation.js'], input=page, text=True, check=True)
+                nav_js = Path(__file__).resolve().parent / 'test_navigation.js'
+                subprocess.run(['node', str(nav_js)], input=page, text=True, check=True)
             finally:
                 server.shutdown()
                 thread.join()
