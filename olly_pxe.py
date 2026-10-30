@@ -1802,7 +1802,7 @@ def boot_script(profile):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'dracut-cifs':
         vol = profile.get('volume') or 'Bazzite-Live'
-        args = profile.get('args', f"root=live:CDLABEL={vol} rd.neednet=1 ip=dhcp cifsiso=//{HOST}/raw-isos/{profile['filename']} quiet")
+        args = profile.get('args', f"root=live:CDLABEL={vol} rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{HOST}/raw-isos/{profile['filename']} enforcing=0 quiet")
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
         return '\n'.join(['#!ipxe',f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed',f'initrd {base}/bootfiles/{slug}/initrd || goto failed',f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed','boot || goto failed',':failed','shell',''])
@@ -1830,12 +1830,12 @@ cifsiso=$(getarg cifsiso=)
 share="${cifsiso%/*}"
 isofile="${cifsiso##*/}"
 
-info "OllyPXE: Mounting CIFS share $share..."
-mkdir -p /run/cifs-iso
-if ! mount.cifs "$share" /run/cifs-iso -o ro,guest,vers=3.0,sec=none 2>/dev/null; then
-    if ! mount.cifs "$share" /run/cifs-iso -o ro,guest; then
-        warn "OllyPXE: Failed to mount CIFS share $share"
-        exit 1
+if ! grep -q " /run/cifs-iso " /proc/mounts 2>/dev/null; then
+    mkdir -p /run/cifs-iso
+    if ! mount.cifs "$share" /run/cifs-iso -o ro,guest,vers=3.0,sec=none 2>/dev/null; then
+        if ! mount.cifs "$share" /run/cifs-iso -o ro,guest 2>/dev/null; then
+            exit 1
+        fi
     fi
 fi
 
@@ -1845,18 +1845,50 @@ if [ ! -f "$isopath" ]; then
     exit 1
 fi
 
-info "OllyPXE: Attaching loop device for $isopath..."
 modprobe loop 2>/dev/null || true
-loopdev=$(losetup -f --show -r "$isopath")
+loopdev=$(losetup -j "$isopath" 2>/dev/null | while IFS=: read -r dev _; do echo "$dev"; break; done)
+if [ -z "$loopdev" ]; then
+    loopdev=$(losetup -f --show -r "$isopath")
+fi
+
 if [ -z "$loopdev" ]; then
     warn "OllyPXE: losetup failed for $isopath"
     exit 1
 fi
 
 info "OllyPXE: Attached $isopath as $loopdev"
-touch /run/cifs-iso-attached
-udevadm trigger --action=add "$loopdev" 2>/dev/null || true
+: > /run/cifs-iso-attached
+
+vol=$(blkid -s LABEL -o value "$loopdev" 2>/dev/null)
+if [ -z "$vol" ]; then
+    vol=$(getarg CDLABEL=)
+fi
+if [ -z "$vol" ]; then
+    vol=$(getarg root=)
+    case "$vol" in
+        *CDLABEL=*) vol=${vol#*CDLABEL=} ;;
+        *LABEL=*) vol=${vol#*LABEL=} ;;
+        *) vol="" ;;
+    esac
+fi
+if [ -n "$vol" ]; then
+    mkdir -p /dev/disk/by-label
+    ln -sf "$loopdev" "/dev/disk/by-label/$vol"
+fi
+
+udevadm trigger --action=change "$loopdev" 2>/dev/null || true
 udevadm settle 2>/dev/null || true
+
+if [ ! -b /dev/mapper/live-rw ]; then
+    if [ -x /sbin/dmsquash-live-root ]; then
+        /sbin/dmsquash-live-root "$loopdev" || true
+    elif [ -x /usr/bin/dmsquash-live-root ]; then
+        /usr/bin/dmsquash-live-root "$loopdev" || true
+    fi
+fi
+
+[ -n "$job" ] && rm -f -- "$job"
+: > "$hookdir"/initqueue/work
 '''
 
     out = io.BytesIO()

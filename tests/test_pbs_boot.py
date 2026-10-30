@@ -28,7 +28,7 @@ class BootTests(unittest.TestCase):
     def test_dracut_cifs_boot_script(self):
         profile = dict(kind='dracut-cifs', slug='bazzite', filename='bazzite.iso', volume='Bazzite-Live')
         script = pxe.boot_script(profile)
-        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/bazzite/vmlinuz root=live:CDLABEL=Bazzite-Live rd.neednet=1 ip=dhcp cifsiso=//{pxe.HOST}/raw-isos/bazzite.iso quiet || goto failed', script)
+        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/bazzite/vmlinuz root=live:CDLABEL=Bazzite-Live rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{pxe.HOST}/raw-isos/bazzite.iso enforcing=0 quiet || goto failed', script)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/bazzite/initrd || goto failed', script)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/assets/dracut-cifs-hook.cpio || goto failed', script)
         self.assertIn('boot || goto failed', script)
