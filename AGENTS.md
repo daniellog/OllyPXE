@@ -1,35 +1,114 @@
-# Agent Guidance
+<p align="center">
+  <img src="assets/banner.png" alt="OllyPXE Banner" width="100%">
+</p>
 
-## Architecture & Workflows
+# OllyPXE Agent Instructions & Operational Directives
 
-- **OllyPXE (`/opt/OllyPXE`)**: Web & iPXE network boot manager. Python stdlib backend (`olly_pxe.py`) running in Docker on `192.0.2.53`.
-- **Async Operations**: Heavy filesystem operations (import, scan, delete, remote fetch) run as background daemon threads updating the `TASKS` dictionary with `task(filename, state, message, progress)`. API endpoints return HTTP 202 with initial task status.
-- **Frontend Tracking**: Long-running operations (`import`, `scan`, `delete`) must route progress updates directly to the sidebar activity panel without intrusive top notification banners, and trigger page reloads upon completion via `pollStatus()` tracking `wasWorking`.
-- **Deployment**: Deploy updates to the network boot host using `/opt/example-infra/scripts/update-ollypxe.sh`.
-- **Windows SMB execution**: Windows media is extracted mode `0644`, and Samba maps Windows `GENERIC_EXECUTE` to the Unix `x` bit. `smb-pxe.conf` must keep `acl allow execute always = yes` under `[isos]`, otherwise WinPE `setup.exe` fails with `Access is denied.` The SMB container reads its config at start; apply changes with `docker restart olly-pxe-smb` (or `docker kill -s HUP olly-pxe-smb` after editing the mounted copy).
+Autonomous engineering guidelines for HomeLAN AI subagents and operators maintaining `/opt/OllyPXE`.
 
-## Boot Menu Testing (pxe-test, VM 129)
+---
 
-- Boot the test VM with `qm start 129` on `root@192.0.2.23` (monitor: `qm monitor 129`).
-- iPXE category hotkeys (`A`/`O`/`U`/`L`/`F`) jump straight into that category; a following `Enter` boots the category's *default* item, it does not confirm a highlight. Select a non-default image with `qm sendkey 129 o`, then `down` per item, then `ret`.
-- To skip navigation entirely, temporarily set `enabled=false` for the unwanted profiles in `/var/lib/olly-pxe/profiles.json` on `192.0.2.53` so the wanted ISO becomes `os_items[0]` (menu default). Always restore the file after testing.
-- Screen/OCR capture: `qm monitor 129 screendump` → PNG → `tesseract` on `192.0.2.26`.
+## Fleet Role & Infrastructure Placement
 
-## Testing
+| Host / Target | Address / Endpoint | Purpose / Function |
+| :--- | :--- | :--- |
+| **`example-pxe`** | `192.0.2.53` | Production Docker host executing OllyPXE stack (`pxe`, `tftp`, `smb`). |
+| **`router.example.lan`** | `192.0.2.1` | OPNsense gateway; authoritative DHCP providing Option 66 (`192.0.2.53`) and Option 67 (`ipxe.efi` / `undionly.kpxe`). |
+| **`python.example.lan`** | `192.0.2.23` | Proxmox VE hypervisor hosting automated boot testing VM 129 (`pxe-test`). |
+| **`infra.example.lan`** | `192.0.2.26` | Control node; runs deployment scripts and OCR test verification tools. |
+| **`vault.example.lan`** | `https://vault.example.com` | OpenBao secrets vault. Namespace: `secret/example/olly-pxe`. |
 
-Always verify test suites before pushing changes:
+---
+
+## Core Engineering Directives
+
+### 1. Repository Path & Branching
+- **Canonical Repository**: Work strictly in `/opt/OllyPXE`. Never modify files in `/opt/gitea/*`.
+- **Branch Discipline**: Active development baseline is `dev`. Never push directly to `main`.
+- **Pre-commit Cleanliness**: Stage only target files. Inspect `git status` and `git diff` before committing.
+
+### 2. Dependency Philosophy
+- **Zero External PIP Packages**: `olly_pxe.py` must use Python standard library only.
+- **System Utilities**: Relies on host/container system tools (`7z`, `wimlib-imagex`, `dnsmasq`, `smbd`). Never introduce Python wrapper packages when system binaries suffice.
+
+### 3. Asynchronous Operations & Task Engine
+- **Non-blocking Operations**: All filesystem-heavy actions (`import`, `scan`, `delete`, `remote fetch`) must execute in daemon background threads.
+- **Task Contract**: Update state via `task(filename, state, message, progress)` in the global `TASKS` dictionary.
+- **HTTP Responses**: Return HTTP `202 Accepted` with initial task status payload immediately upon dispatching background jobs.
+- **Frontend Interaction**:
+  - Direct progress updates to the sidebar activity log.
+  - Do not create intrusive top-screen banner notifications.
+  - The UI uses `pollStatus()` tracking `wasWorking` to trigger silent page refresh when operations conclude.
+
+### 4. Windows SMB Permissions Guardrail
+- Extracted Windows media files are written with mode `0644`.
+- Samba maps Windows `GENERIC_EXECUTE` to the Linux execute bit (`x`). Without permission overrides, WinPE fails to execute `setup.exe` with `Access is denied.`
+- **Mandatory Configuration**: `smb-pxe.conf` must preserve `acl allow execute always = yes` under `[isos]`.
+- When modifying Samba configurations, reload or restart the service:
+  ```bash
+  docker restart olly-pxe-smb
+  # Or signal without container restart:
+  docker kill -s HUP olly-pxe-smb
+  ```
+
+---
+
+## Automated PXE Boot Verification (VM 129)
+
+HomeLAN provides a dedicated Proxmox test VM (`pxe-test`, VMID `129`) on `python.example.lan` (`192.0.2.23`) for validating network boot sequences without physical hardware:
+
+### Testing Procedure
+
+```bash
+# 1. Start the PXE test VM
+ssh root@192.0.2.23 "qm start 129"
+
+# 2. Monitor and send key sequences
+# Hotkeys (A=All, O=OS, U=Utilities, L=Local, F=Firmware) switch categories.
+# In iPXE, Enter immediately boots the category default item.
+# To navigate to non-default items, send category key, Down arrows, then Return:
+ssh root@192.0.2.23 "qm sendkey 129 o && qm sendkey 129 down && qm sendkey 129 ret"
+
+# 3. Capture screen and run OCR on infra node
+ssh root@192.0.2.23 "qm monitor 129 screendump /tmp/pxe-boot.ppm"
+ssh root@192.0.2.23 "ppmtojpeg /tmp/pxe-boot.ppm > /tmp/pxe-boot.jpg"
+scp root@192.0.2.23:/tmp/pxe-boot.jpg /tmp/pxe-boot.jpg
+tesseract /tmp/pxe-boot.jpg /tmp/pxe-ocr-result && cat /tmp/pxe-ocr-result.txt
+```
+
+### Direct-Boot Testing Shortcut
+To test a specific ISO without keyboard timing constraints:
+1. Temporarily edit `/var/lib/olly-pxe/profiles.json` on `192.0.2.53` and set `enabled: false` on unwanted profiles so the target ISO becomes `os_items[0]` (the category default).
+2. Boot VM 129 and let it auto-select.
+3. Restore original `profiles.json` after validation.
+
+---
+
+## Deployment & Production Updates
+
+Deploy verified changes from the repository to the live network boot container on `example-pxe`:
+
+```bash
+/opt/example-infra/scripts/update-ollypxe.sh
+```
+
+---
+
+## Secrets Management
+
+- **OpenBao Vault Path**: `secret/example/olly-pxe`
+- **Retrieval**: Use least-privilege tokens or AppRole authorization via `infra.example.lan`:
+  ```bash
+  eval "$(bin/vault-env.sh)"
+  ```
+- **Rules**: Never print, commit, or log secret values. Never hardcode credentials into `.env`, scripts, or test fixtures.
+
+---
+
+## Mandatory Verification Suite
+
+Run regression tests before committing or submitting pull requests:
+
 ```bash
 python3 -m unittest -v test_metadata test_security test_pbs_boot
 ```
-
-## Secrets
-
-This repository owns the OpenBao KV-v2 namespace
-`secret/example/olly-pxe`. Fetch credentials on demand with a least-privilege
-token; never place them in `.env`, code, commits, output, or documentation.
-
-## New Projects
-
-Every new repository gets one namespace at
-`secret/example/<repository-name>`. Document the exact path in both its README
-and `AGENTS.md`, then create a consumer token scoped only to that path.

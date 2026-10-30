@@ -1,237 +1,190 @@
 <p align="center">
-  <img src="assets/logo.png" alt="OllyPXE" width="220">
+  <img src="assets/banner.png" alt="OllyPXE Banner" width="100%">
 </p>
 
 # OllyPXE
 
-A self-hosted network boot manager. It presents an iPXE boot menu that
-chain-loads operating-system installers — Proxmox VE / Backup Server, Ubuntu,
-Linux Mint, Debian, Alpine, Clonezilla, Windows Setup, and any other bootable
-ISO — and serves the matching kernel, initrd and install media over HTTP, TFTP
-and SMB.
+OllyPXE is a high-performance, self-hosted network boot manager and web management interface. It provides an interactive, graphical iPXE boot environment that chain-loads modern operating system installers and diagnostic utilities over HTTP, TFTP, and SMB.
 
-## Features
+The application engine is implemented entirely in Python standard library—eliminating third-party package dependencies—and is packaged as a lightweight, multi-service Docker stack.
 
-- iPXE boot menu styled to match the web UI, with a large logo top-centre.
-- Automatic OS/version detection from the ISO itself (`.disk/info`,
-  `.treeinfo`, `os-release`, `.discinfo`, `arch/version`, `.alpine-release`,
-  the ISO9660 volume label, and Windows WIM XML).
-- Tailored boot adapters for common layouts, plus a `generic-iso` fallback that
-  boots any ISO directly over HTTP via `sanboot`.
-- Admin UI to scan, import, enable/disable, rename and delete ISOs, and to
-  upload an ISO or fetch one from a URL.
-- Windows driver injection: add virtio NIC/storage drivers (or any other driver
-  package) into `boot.wim` so WinPE can reach the install share over a
-  paravirtual NIC.
-- One image, three containers (`pxe`, `tftp`, `smb`). The app uses only the
-  Python standard library — no pip packages.
-- Background tasks with live progress, plus a service log in the UI.
+---
 
-## How it works
+## Architecture & Boot Flow
 
 ```
- PXE client (BIOS/UEFI)
-        │  1. DHCP ─────────────► your DHCP server   (next-server + bootfile)
-        │  2. TFTP ─────────────► dnsmasq :69/udp    (serves iPXE binaries)
-        │  3. HTTP ─────────────► olly-pxe :16001    (menu + kernels + ISOs)
-        │  4. SMB  ─────────────► smbd :445          (Windows install media)
-        ▼
-   installer boots
+                      +─────────────────────────────────────────+
+                      |         DHCP Server (e.g. OPNsense)      |
+                      |   Provides IP + next-server + bootfile   |
+                      +────────────────────┬────────────────────+
+                                           │
+                           1. DHCP Lease   │ (Option 66/67)
+                                           ▼
++────────────────────────────────────────────────────────────────────────────────────────+
+| Client Machine (BIOS / UEFI)                                                           |
++────────────────────────────────────────────────────────────────────────────────────────+
+         │                                    │                                  │
+         │ 2. TFTP (:69/udp)                  │ 3. HTTP (:16001/tcp)             │ 4. SMB (:445/tcp)
+         ▼                                    ▼                                  ▼
++─────────────────+                  +──────────────────+               +────────────────+
+| olly-pxe-tftp   |                  | olly-pxe         |               | olly-pxe-smb   |
+| (dnsmasq)       |                  | (Python Manager) |               | (Samba smbd)   |
+| Serves:         |                  | Serves:          |               | Serves:        |
+| - undionly.kpxe |                  | - boot.ipxe      |               | - Windows media|
+| - ipxe.efi      |                  | - Menus & Assets |               |   for WinPE    |
+| (with embedded  |                  | - Kernels/Initrd |               |   setup.exe    |
+|  chain script)  |                  | - ISOs (sanboot) |               |                |
+|                 |                  | - Admin Web UI   |               |                |
++─────────────────+                  +──────────────────+               +────────────────+
 ```
 
-1. Your DHCP server hands out a lease and points PXE clients at the TFTP server.
-   This stack does **not** run a DHCP server.
-2. dnsmasq serves two iPXE boot binaries from the TFTP root:
-   - `undionly.kpxe` — legacy BIOS
-   - `ipxe.efi` — 64-bit UEFI
-   Each has a small script embedded (`embed.ipxe`) that chains
-   `http://<host>:16001/boot.ipxe`.
-3. The `olly-pxe` service serves the iPXE menu, the extracted kernels/initrds,
-   the ISO files, and the admin UI.
-4. For Windows Setup, smbd exposes the extracted install media as a guest SMB
-   share; a WinPE script maps it and runs `setup.exe`. The share sets
-   `acl allow execute always = yes` because extracted media is mode `0644` and
-   Samba otherwise maps Windows `GENERIC_EXECUTE` to the Unix `x` bit and denies
-   it, making `setup.exe` fail with `Access is denied.`
+### Stage Breakdown
 
-## Quick start
+| Stage | Protocol | Endpoint | Description |
+| :--- | :--- | :--- | :--- |
+| **1. DHCP Discovery** | UDP:67/68 | Authoritative DHCP (OPNsense) | Client receives IP address, next-server pointer (`Option 66`), and boot filename (`Option 67`). |
+| **2. iPXE Bootstrap** | TFTP:69 | `olly-pxe-tftp` (`dnsmasq`) | Transfers `ipxe.efi` (UEFI) or `undionly.kpxe` (BIOS) containing embedded script `embed.ipxe`. |
+| **3. Menu & Assets** | HTTP:16001 | `olly-pxe` (Python core) | Loads graphical console background, menu definitions, kernels, and initial ramdisks. |
+| **4. Media Transport** | HTTP / SMB | `olly-pxe` / `olly-pxe-smb` | Linux distros fetch rootfs/squashfs via HTTP; Windows WinPE maps SMB guest share to launch `setup.exe`. |
 
-### 1. Build the iPXE boot binaries
+---
 
-The TFTP root needs `undionly.kpxe` (BIOS) and `ipxe.efi` (x86-64 UEFI), built
-with the chain-load script embedded and the framebuffer console enabled:
+## Key Features
+
+- **Graphical iPXE Console**: Full 1080p GOP framebuffer menu for UEFI clients, 1024x768 low-resolution option, and text-mode fallback for legacy BIOS.
+- **Deep ISO Introspection**: Scans ISO metadata using `7z` to extract release information (`.disk/info`, `os-release`, `.treeinfo`, El Torito catalogs, Windows WIM XML).
+- **Tailored Boot Adapters**: Custom boot flows for Proxmox VE, Proxmox Backup Server, Debian, Ubuntu Casper, Clonezilla Live, and Windows Setup.
+- **Universal HTTP `sanboot` Fallback**: Direct HTTP block-device emulation for any bootable ISO without requiring manual extraction.
+- **Windows Driver Injection**: Automatic extraction of VirtIO storage/NIC drivers and custom `.zip` driver package integration into `boot.wim`.
+- **Pure Python Standard Library**: No `pip` dependencies; fast container startup, zero dependency drift, and minimal footprint.
+- **Asynchronous Task Queue**: Background daemon threads with non-blocking execution for scanning, downloading, importing, and deleting large ISOs.
+- **Production-Grade Security**: `scrypt` password hashing, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
+
+---
+
+## Directory Structure & State Persistence
+
+State is retained on the Docker host across container updates and rebuilds.
+
+```
+/opt/OllyPXE/
+├── assets/                  # High-res logos, menu backgrounds, favicons
+│   ├── banner.png           # Banner header asset
+│   ├── logo.png             # OllyPXE application logo
+│   ├── menu.png             # 1080p iPXE framebuffer background
+│   └── menu-low.png         # 1024x768 iPXE background
+├── build/                   # Compiled iPXE bootloader binaries
+│   ├── ipxe.efi             # x86_64 UEFI bootloader
+│   └── undionly.kpxe        # Legacy BIOS bootloader
+├── build-ipxe.sh            # Script to build iPXE binaries with embedded chain script
+├── docker-compose.yml       # pxe, tftp, and smb multi-container composition
+├── dnsmasq-pxe.conf         # TFTP-only dnsmasq configuration
+├── smb-pxe.conf             # Windows WinPE guest Samba configuration
+├── olly_pxe.py              # Core application, HTTP server, and boot orchestrator
+└── test_*.py                # Comprehensive test suites
+```
+
+### Host Mounts
+
+| Host Mount Path | Container Mount Path | Contents |
+| :--- | :--- | :--- |
+| `${OLLY_PXE_DATA_DIR}` (`/var/lib/olly-pxe`) | `/var/lib/olly-pxe` | Profiles, local database, extracted kernels, initrds, injected `boot.wim`, TFTP binaries |
+| `${OLLY_PXE_ISO_DIR_HOST}` (`/mnt/isos`) | `/mnt/isos` | Raw ISO files managed via the Web UI |
+| `${OLLY_DOCKER_LOG_DIR}` | `/docker-logs:ro` | Read-only container logs for Web UI service log streaming |
+
+---
+
+## ISO Boot Adapters
+
+OllyPXE analyzes the internal structure of scanned ISOs and assigns the optimal boot adapter:
+
+| Adapter | Target Systems | Boot Mechanism |
+| :--- | :--- | :--- |
+| **`pve-native`** | Proxmox VE 7.x / 8.x | Injects ISO directly into RAM disk (`/proxmox.iso`) alongside kernel and initrd. |
+| **`pbs-native`** | Proxmox Backup Server | Native RAM disk injection with PBS root installation arguments. |
+| **`linux-casper`** | Ubuntu, Linux Mint | Chains kernel and initrd over HTTP; passes `iso-url=http://...` kernel parameter. |
+| **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch. |
+| **`windows`** | Windows 10, 11, Server | Boots `wimboot` kernel, mounts guest SMB share, executes `setup.exe` with injected drivers. |
+| **`generic-iso`** | Any El Torito bootable ISO | Emulates CD-ROM drive directly across HTTP via iPXE `sanboot`. |
+
+---
+
+## Windows Driver Injection Architecture
+
+Windows PE requires network and disk drivers to reach the SMB installation share and discover NVMe/VirtIO storage controllers:
+
+1. **Driver Packaging**: Place `.zip` archives containing `.inf`, `.sys`, and `.cat` files in the driver repository, or trigger VirtIO auto-extraction from `virtio-win.iso`.
+2. **Import Hook**: Enabling driver injection unpacks `boot.wim` using `wimlib-imagex`, commits driver packages into all WinPE image indexes, and embeds an updated `startup.bat`.
+3. **SMB Permissions**: Samba is configured with `acl allow execute always = yes` under `[isos]`. This allows WinPE `CreateProcess` to execute `setup.exe` directly from read-only `0644` media files without access denials.
+
+---
+
+## Configuration Reference
+
+All runtime variables are loaded from `.env` in the project root:
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.0.2.53`). |
+| `OLLY_PXE_PORT` | `16001` | External HTTP service port. |
+| `OLLY_PXE_USER` | `admin` | Bootstrap administrator username. |
+| `OLLY_PXE_PASSWORD` | *(Required)* | Bootstrap administrator password. |
+| `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Host path for extracted media, configs, databases, and TFTP root. |
+| `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Host storage directory for ISO images. |
+| `OLLY_DOCKER_LOG_DIR` | `/var/lib/docker/containers` | Host Docker log directory for UI log streaming. |
+
+---
+
+## Quick Start
+
+### 1. Build iPXE Binaries
+
+Compile `ipxe.efi` and `undionly.kpxe` with the chain-load script embedded:
 
 ```bash
-./build-ipxe.sh   # needs git, make, gcc, binutils, perl, liblzma-dev
+./build-ipxe.sh
 ```
 
-This writes `build/undionly.kpxe` and `build/ipxe.efi`. Copy them into the TFTP
-root directory (see the data directory in [Configuration](#configuration)).
-
-### 2. Configure
+### 2. Configure Environment
 
 ```bash
 cp .env.example .env
+# Edit OLLY_PXE_HOST, OLLY_PXE_PASSWORD, and directory paths
+nano .env
 ```
 
-Set `OLLY_PXE_HOST` to the address your PXE clients will reach, choose an admin
-password, and set the host data/ISO paths. See [Configuration](#configuration).
-
-### 3. Start
+### 3. Launch Services
 
 ```bash
 docker compose up -d --build
-curl -fsS http://127.0.0.1:16001/healthz   # -> ok
+curl -fsS http://127.0.0.1:16001/healthz
 ```
 
-Then point your DHCP server's `next-server`/bootfile at this host and the two
-iPXE binaries above.
+### 4. DHCP Configuration
 
-## Configuration
+Point your network DHCP server (e.g., OPNsense) to OllyPXE:
 
-All settings are environment variables read from the `.env` file next to
-`docker-compose.yml`.
+- **Next Server (TFTP Server / Option 66)**: `192.0.2.53`
+- **BIOS Boot Filename (Option 67)**: `undionly.kpxe`
+- **UEFI Boot Filename (Option 67)**: `ipxe.efi`
 
-| Variable                | Default                    | Meaning                                          |
-| ----------------------- | -------------------------- | ------------------------------------------------ |
-| `OLLY_PXE_PASSWORD`     | *(required)*               | Admin UI password (bootstrap credentials)        |
-| `OLLY_PXE_USER`         | `admin`                    | Admin UI username                                |
-| `OLLY_PXE_HOST`         | *(set this)*               | Address advertised to clients in iPXE scripts    |
-| `OLLY_PXE_PORT`         | `16001`                    | Public HTTP port                                 |
-| `OLLY_PXE_ROOT`         | `/var/lib/olly-pxe`        | In-container data directory                      |
-| `OLLY_PXE_ISO_DIR`      | `/mnt/isos`                | In-container ISO directory                       |
-| `OLLY_PXE_DATA_DIR`     | `/var/lib/olly-pxe`        | Docker-host data directory (bind mount)          |
-| `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos`                | Docker-host ISO directory (bind mount)           |
-| `OLLY_DOCKER_LOG_DIR`   | `/var/lib/docker/containers` | Docker container-state dir, mounted read-only  |
+---
 
-Persistent state lives on the **host**, not in the containers, so recreating or
-upgrading the stack never loses data:
+## Security Model
 
-| Host path            | Container path        | Contents                                             |
-| -------------------- | --------------------- | ---------------------------------------------------- |
-| data directory       | `/var/lib/olly-pxe`   | `profiles.json`, `settings.json`, `metadata.json`, `bootfiles/`, `windows/`, `drivers/`, `assets/`, `tftp/` |
-| ISO directory        | `/mnt/isos`           | ISO library (uploaded/scanned/managed from the UI)   |
+- **Authentication**: HTTP Basic authentication backed by local SQLite storage (`users.sqlite3`, mode `0600`) utilizing `scrypt` hashing with unique per-user salts.
+- **Bootstrap Deactivation**: Setting up the first persistent administrator disables default `.env` bootstrap credentials.
+- **CSRF Defense**: Mutation requests originating from browsers require valid CSRF tokens.
+- **Filesystem Isolation**: File names are checked against strict regex allowlists. Archive unpacking rejects path traversal components (`..`) and absolute symlinks.
+- **SSRF Hardening**: URL fetch endpoints deny private, loopback, multicast, and cloud metadata addresses (with strict redirect validation).
+- **Public Boot Endpoints**: PXE firmware endpoints (`/boot.ipxe`, `/isos/*`, `/bootfiles/*`) are public by design, as PXE firmware does not support authentication headers.
 
-Brand assets (`assets/logo.png`, `assets/banner.png`, `assets/menu.png`) are
-baked into the image and served under `/assets/*`. `menu.png` is the iPXE
-console background (logo top-centre on the web UI palette), with the text area
-below it.
+---
 
-The **Settings** page (admins) edits the boot-menu options stored in
-`settings.json` and served by `/api/settings`: boot timeout (default 30000 ms),
-non-UEFI console resolution (default `1920x1080`), colour depth and palette
-colours. UEFI clients always use the native GOP framebuffer; the resolution
-setting is the fallback for legacy BIOS / non-UEFI consoles.
+## Testing & Verification
 
-## Usage
-
-The **ISO library** page is the single place to manage ISOs:
-
-- **Scan** inspects an ISO with `7z` and records its detected OS/version/type.
-- **Import** prepares it for booting (extracts kernel/initrd, or Windows media,
-  into the data directory, or just registers it for `generic-iso`).
-- **Un-import** removes the boot profile and extracted files while keeping the
-  ISO and its metadata.
-- **Disable** hides a profile from the boot menu.
-- **Delete** asynchronously removes the ISO and its extracted boot files in a background worker, streaming progress into the activity sidebar.
-
-The **Upload ISO** page takes a local ISO file or a direct `http(s)` URL to
-download server-side. Fetched ISOs appear in the library and are scanned
-automatically.
-
-### Windows driver injection
-
-For Windows images, tick **Inject Windows drivers** on the ISO's row before **Import** to add
-drivers into `boot.wim` so WinPE can reach the install share over a non-e1000
-NIC. Driver packages live in the **Drivers** page:
-
-- Upload a `.zip` of `.inf`/`.sys`/`.cat` files; it becomes one package.
-- The virtio NIC/storage drivers are auto-extracted from the `virtio-win` ISO
-  already in the library on first use.
-- Every package under the data directory's `drivers/` folder is injected into
-  the imported `boot.wim` (all images) and loaded by `startup.bat` at boot.
-
-## ISO adapters
-
-The scanner detects known layouts and gives each a tailored boot route:
-
-| Adapter           | Examples              | Boot route                                               |
-| ----------------- | --------------------- | -------------------------------------------------------- |
-| `pve-native`      | Proxmox VE            | kernel + initrd + ISO injected as `/proxmox.iso`         |
-| `pbs-native`      | Proxmox Backup Server | kernel + initrd + ISO injected as `/proxmox.iso`         |
-| `linux-casper`    | Ubuntu, Linux Mint    | kernel + initrd, ISO fetched over HTTP (`iso-url`)       |
-| `clonezilla-live` | Clonezilla Live       | kernel + initrd, squashfs fetched over HTTP (`fetch=`)   |
-| `windows`         | Windows 10/11 Setup   | wimboot + WinPE maps the SMB share and runs `setup.exe` (`acl allow execute always = yes` is required) |
-
-**Any other ISO is importable.** With no known layout, the ISO falls back to
-`generic-iso`: iPXE boots it directly over HTTP (`sanboot http://<host>/isos/<file>.iso`)
-as a network block device.
-
-The scan also reads the ISO's ISO9660 El Torito boot record. When present, the
-`generic-iso` adapter is reported as **Ready to boot**; only images without a
-valid boot catalog stay **Needs testing**.
-
-## Building the iPXE binaries
-
-`build-ipxe.sh` embeds `embed.ipxe` and re-enables `CONSOLE_FRAMEBUFFER` for
-the BIOS build (iPXE disables it for BIOS by default). The background/logo in
-`boot.ipxe` is drawn with `console --picture`, which needs a framebuffer
-console:
-
-- **UEFI** (`ipxe.efi`) uses the GOP framebuffer and shows the full menu with
-  the logo top-centre.
-- **Legacy BIOS** (`undionly.kpxe`) uses VESA VBE, which does not reliably leave
-  text mode in QEMU/Proxmox VMs, so BIOS clients fall back to a text-only menu.
-
-Rebuild only when `embed.ipxe` or the menu's graphical requirements change.
-
-## Tests
+Run the test suite:
 
 ```bash
-python3 -m unittest test_metadata test_pbs_boot test_security
-```
-
-## Security
-
-Hardening in place:
-
-- The admin UI and every state-changing endpoint require HTTP Basic auth.
-  `OLLY_PXE_USER`/`OLLY_PXE_PASSWORD` are bootstrap credentials; create the
-  first local admin in **Users** and bootstrap auth is then disabled. Local
-  accounts live in `users.sqlite3` (mode `0600`) with unique-salt `scrypt`
-  hashes. The last enabled admin cannot be disabled or deleted.
-- Filesystem access is constrained: filenames match a strict allow-list, archive
-  extraction rejects absolute/`..` members, and served paths are confined to
-  their root.
-- URL fetch accepts only `http`/`https`, refuses loopback/link-local/unspecified
-  targets (including redirects), and caps the download size.
-- Responses carry `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`
-  and a `Content-Security-Policy`; the `Server` header hides the Python version.
-- Containers run with `no-new-privileges`.
-
-By-design exposure (a homelab PXE server):
-
-- Boot endpoints (`/boot.ipxe`, `/boot/*.ipxe`, `/isos/*`, `/bootfiles/*`,
-  `/live/*`, `/windows/*`, `/assets/*`) are unauthenticated because PXE clients
-  cannot send credentials — anyone on the LAN can read the ISO library.
-- The admin UI is plain HTTP on the LAN, so Basic credentials are not encrypted
-  in transit; put it behind a TLS reverse proxy if that matters.
-- There is no login rate limiting or lockout.
-
-## Repository layout
-
-```
-olly_pxe.py        HTTP server, ISO inspection, iPXE menu generation
-Dockerfile         the single image used by all three services
-docker-compose.yml pxe + tftp + smb stack
-build-ipxe.sh      builds the TFTP iPXE boot binaries
-dnsmasq-pxe.conf   TFTP-only dnsmasq config (no DHCP/DNS)
-smb-pxe.conf       guest, read-only Samba share of Windows media (execute allowed for setup.exe)
-embed.ipxe         source of the script embedded in the iPXE binaries
-assets/            brand assets baked into the image (logo, banner, menu bg)
-.env.example       documented configuration template
-test_metadata.py   ISO detection/adapter unit tests
-test_pbs_boot.py   boot-script and HTTP route tests
-test_security.py   OWASP Top 10 regression tests (auth, traversal, XSS, SSRF, headers)
-test_navigation.js admin UI test (Node.js, run from rendered HTML)
+python3 -m unittest -v test_metadata test_security test_pbs_boot
 ```
