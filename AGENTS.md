@@ -51,6 +51,12 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
   docker kill -s HUP olly-pxe-smb
   ```
 
+### 5. Reverse Proxy Trust & Security Guardrails
+- **Client IP Resolution**: Rate limiting and logging use `client_ip(handler)`. `X-Forwarded-For` is only honored if `handler.client_address[0]` matches `OLLY_PXE_TRUSTED_PROXIES` (default: `192.0.2.3` NPMplus). Unmatched requests fall back to direct socket IP, and only the rightmost hop is parsed.
+- **Login Rate Limiting**: Enforces max 5 failed attempts per 300-second sliding window (`LOGIN_RATE_LIMIT_MAX = 5`, `LOGIN_RATE_LIMIT_WINDOW = 300`). Rate-limited clients receive HTTP `429 Too Many Requests`.
+- **Payload Caps**: All mutable endpoints must use `body_length(handler, cap=...)` to guard against unbounded payloads (default 64 KB for JSON/forms, 16 MB for driver uploads).
+- **Boot Milestones**: PXE boot chain events (`boot.ipxe`, kernel/initrd fetch, sanboot) are tracked via `record_boot()` in SQLite `boot_events` and exposed to authenticated users at `/api/boots`.
+
 ---
 
 ## Automated PXE Boot Verification (VM 129)
@@ -70,8 +76,7 @@ ssh root@192.0.2.23 "qm start 129"
 ssh root@192.0.2.23 "qm sendkey 129 o && qm sendkey 129 down && qm sendkey 129 ret"
 
 # 3. Capture screen and run OCR on infra node
-ssh root@192.0.2.23 "qm monitor 129 screendump /tmp/pxe-boot.ppm"
-ssh root@192.0.2.23 "ppmtojpeg /tmp/pxe-boot.ppm > /tmp/pxe-boot.jpg"
+ssh root@192.0.2.23 'echo "screendump /tmp/pxe-boot.ppm" | qm monitor 129 && ppmtojpeg /tmp/pxe-boot.ppm > /tmp/pxe-boot.jpg'
 scp root@192.0.2.23:/tmp/pxe-boot.jpg /tmp/pxe-boot.jpg
 tesseract /tmp/pxe-boot.jpg /tmp/pxe-ocr-result && cat /tmp/pxe-ocr-result.txt
 ```

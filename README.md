@@ -58,7 +58,8 @@ The application engine is implemented entirely in Python standard library—elim
 - **Windows Driver Injection**: Automatic extraction of VirtIO storage/NIC drivers and custom `.zip` driver package integration into `boot.wim`.
 - **Pure Python Standard Library**: No `pip` dependencies; fast container startup, zero dependency drift, and minimal footprint.
 - **Asynchronous Task Queue**: Background daemon threads with non-blocking execution for scanning, downloading, importing, and deleting large ISOs.
-- **Production-Grade Security**: `scrypt` password hashing, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
+- **Production-Grade Security**: `scrypt` password hashing, sliding-window login rate limiting (HTTP 429), reverse-proxy `X-Forwarded-For` verification, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
+- **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
 
 ---
 
@@ -81,7 +82,7 @@ State is retained on the Docker host across container updates and rebuilds.
 ├── dnsmasq-pxe.conf         # TFTP-only dnsmasq configuration
 ├── smb-pxe.conf             # Windows WinPE guest Samba configuration
 ├── olly_pxe.py              # Core application, HTTP server, and boot orchestrator
-└── test_*.py                # Comprehensive test suites
+└── tests/                   # Comprehensive regression test suite
 ```
 
 ### Host Mounts
@@ -102,7 +103,10 @@ OllyPXE analyzes the internal structure of scanned ISOs and assigns the optimal 
 | :--- | :--- | :--- |
 | **`pve-native`** | Proxmox VE 7.x / 8.x | Injects ISO directly into RAM disk (`/proxmox.iso`) alongside kernel and initrd. |
 | **`pbs-native`** | Proxmox Backup Server | Native RAM disk injection with PBS root installation arguments. |
-| **`linux-casper`** | Ubuntu, Linux Mint | Chains kernel and initrd over HTTP; passes `iso-url=http://...` kernel parameter. |
+| **`casper-cifs` / `linux-casper`** | Ubuntu Desktop, Linux Mint | Boots kernel/initrd over HTTP with Casper CIFS loopback to SMB share. |
+| **`subiquity`** | Ubuntu Server 24.04+ | Netboot with cloud-init / Subiquity autoinstall source. |
+| **`dracut-cifs`** | Fedora Workstation, Bazzite | Dracut rootfs mounting over CIFS SMB share with LiveOS squashfs. |
+| **`debian-installer`** | Debian Netinst | Chains standard Debian debian-installer kernel and initrd over HTTP. |
 | **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch. |
 | **`windows`** | Windows 10, 11, Server | Boots `wimboot` kernel, mounts guest SMB share, executes `setup.exe` with injected drivers. |
 | **`generic-iso`** | Any El Torito bootable ISO | Emulates CD-ROM drive directly across HTTP via iPXE `sanboot`. |
@@ -131,6 +135,7 @@ All runtime variables are loaded from `.env` in the project root:
 | `OLLY_PXE_PASSWORD` | *(Required)* | Bootstrap administrator password. |
 | `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Host path for extracted media, configs, databases, and TFTP root. |
 | `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Host storage directory for ISO images. |
+| `OLLY_PXE_TRUSTED_PROXIES` | `192.0.2.3` | Comma-separated list of reverse proxy IPs trusted to provide `X-Forwarded-For`. |
 | `OLLY_DOCKER_LOG_DIR` | `/var/lib/docker/containers` | Host Docker log directory for UI log streaming. |
 
 ### Boot Menu & Display Settings
@@ -298,11 +303,13 @@ set [find address="192.168.1.0/24"] next-server=<tftp-server-ip> boot-file-name=
 ## Security Model
 
 - **Authentication**: HTTP Basic authentication backed by local SQLite storage (`users.sqlite3`, mode `0600`) utilizing `scrypt` hashing with unique per-user salts.
+- **Login Rate Limiting**: Max 5 failed login attempts per 300-second window per client IP/user (`429 Too Many Requests`), with IP spoofing prevention via strict reverse-proxy allowlists (`OLLY_PXE_TRUSTED_PROXIES`).
 - **Bootstrap Deactivation**: Setting up the first persistent administrator disables default `.env` bootstrap credentials.
 - **CSRF Defense**: Mutation requests originating from browsers require valid CSRF tokens.
+- **Payload Bounds**: Strict request body length enforcement on all mutation endpoints to prevent memory exhaustion attacks.
 - **Filesystem Isolation**: File names are checked against strict regex allowlists. Archive unpacking rejects path traversal components (`..`) and absolute symlinks.
 - **SSRF Hardening**: URL fetch endpoints deny private, loopback, multicast, and cloud metadata addresses (with strict redirect validation).
-- **Public Boot Endpoints**: PXE firmware endpoints (`/boot.ipxe`, `/isos/*`, `/bootfiles/*`) are public by design, as PXE firmware does not support authentication headers.
+- **Public Boot Endpoints**: PXE firmware endpoints (`/boot.ipxe`, `/isos/*`, `/bootfiles/*`) are public by design, as PXE firmware does not support authentication headers. Boot attempts are recorded in SQLite `boot_events` for auditability.
 
 ---
 
