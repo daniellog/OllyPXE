@@ -42,6 +42,15 @@ FIXTURES = {
         header={'volume': 'Bazzite-Live'},
         files={},
     ),
+    'fedora44': dict(
+        paths={
+            'boot/x86_64/loader/linux': 'boot/x86_64/loader/linux',
+            'boot/x86_64/loader/initrd': 'boot/x86_64/loader/initrd',
+            'liveos/squashfs.img': 'LiveOS/squashfs.img',
+        },
+        header={'volume': 'Fedora-WS-Live-44'},
+        files={},
+    ),
     'proxmox_ve': dict(
         paths={'boot/linux26':'boot/linux26','boot/initrd.img':'boot/initrd.img','.disk/info':'.disk/info'},
         header={'volume':'PVE'},
@@ -105,6 +114,17 @@ class DetectTests(unittest.TestCase):
         self.assertEqual(m['injection_state'], 'not-required')
         self.assertEqual(m['os'], 'Bazzite')
         self.assertEqual(m['version'], 'rolling release')
+        self.assertEqual(m['source'], 'volume-label')
+        self.assertEqual(m['confidence'], 'medium')
+
+    def test_fedora44_dracut_cifs_adapter(self):
+        m = detect('fedora44')
+        self.assertEqual(m['adapter'], 'dracut-cifs')
+        self.assertEqual(m['adapter_status'], 'supported-static')
+        self.assertFalse(m['injection'])
+        self.assertEqual(m['injection_state'], 'not-required')
+        self.assertEqual(m['os'], 'Fedora')
+        self.assertEqual(m['version'], '44')
         self.assertEqual(m['source'], 'volume-label')
         self.assertEqual(m['confidence'], 'medium')
 

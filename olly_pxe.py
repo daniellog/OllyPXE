@@ -27,7 +27,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-SCAN_VERSION = 5
+SCAN_VERSION = 6
 SCAN_LOCK = threading.Lock()
 INSPECT_BYTES = 512 * 1024 * 1024
 WIM_MAGIC = b'MSWIM\0\0\0'
@@ -895,6 +895,8 @@ def _volume_identity(label):
     if match: return 'Arch Linux', match.group(1)
     match = re.match(r'^Debian\s+(\d+(?:\.\d+)+)', label, re.I)
     if match: return 'Debian', match.group(1)
+    match = re.match(r'^Fedora-(?:WS|Workstation|Server|Silverblue|Kinoite)-Live-(\d+)', label, re.I)
+    if match: return 'Fedora', match.group(1)
     if re.match(r'^(?:CorePure64|CorePlus|TinyCore|Core)\b', label, re.I): return 'Tiny Core Linux', None
     return None
 
@@ -902,6 +904,10 @@ def _volume_identity(label):
 def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, filename=None):
     meta = dict(os='unknown', version='unknown', codename=None, source='none',
                 confidence='none', adapter='unsupported', injection=None, arch=None, scan_version=SCAN_VERSION)
+    has_dracut_boot = (
+        ('images/pxeboot/vmlinuz' in paths and 'images/pxeboot/initrd.img' in paths) or
+        ('boot/x86_64/loader/linux' in paths and 'boot/x86_64/loader/initrd' in paths)
+    )
     if 'sources/boot.wim' in paths and 'setup.exe' in paths:
         meta['adapter'] = 'windows'
     elif all(k in paths for k in ('boot/linux26', 'boot/initrd.img', 'pbs-installer.squashfs')):
@@ -914,7 +920,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
             meta.update(adapter='clonezilla-live', boot_args=args)
     elif 'casper/vmlinuz' in paths and ('casper/initrd' in paths or 'casper/initrd.lz' in paths):
         meta['adapter'] = 'linux-casper'
-    elif 'images/pxeboot/vmlinuz' in paths and 'images/pxeboot/initrd.img' in paths and ('LiveOS/squashfs.img' in paths or _is_bazzite(header.get('volume') or '')):
+    elif has_dracut_boot and ('liveos/squashfs.img' in paths or 'LiveOS/squashfs.img' in paths or _is_bazzite(header.get('volume') or '')):
         meta['adapter'] = 'dracut-cifs'
     layout_adapter = meta['adapter']
     meta.update(media_capability(paths, read, scripts or {}, notes or []))
@@ -928,7 +934,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         meta['adapter_status'] = 'supported-static'
     elif layout_adapter == 'dracut-cifs':
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Dracut live ISO loopback via guest CIFS share.')
-        meta['evidence'].append('images/pxeboot/{vmlinuz,initrd.img} + LiveOS/squashfs.img: dracut live CIFS loopback layout')
+        meta['evidence'].append('dracut live boot files + LiveOS/squashfs.img: dracut live CIFS loopback layout')
     else:
         meta['adapter'] = 'generic-iso'
         if layout_adapter == 'unsupported':
@@ -1397,9 +1403,11 @@ def import_iso(filename, inject_drivers=False):
     elif kind == 'dracut-cifs':
         target = BOOT / slug
         task(filename,'working','Extracting Dracut kernel...',40)
-        extract_one(iso, paths['images/pxeboot/vmlinuz'], target/'vmlinuz')
+        vmlinuz_path = paths.get('images/pxeboot/vmlinuz') or paths.get('boot/x86_64/loader/linux')
+        extract_one(iso, vmlinuz_path, target/'vmlinuz')
         task(filename,'working','Extracting Dracut initrd...',75)
-        extract_one(iso, paths['images/pxeboot/initrd.img'], target/'initrd')
+        initrd_path = paths.get('images/pxeboot/initrd.img') or paths.get('boot/x86_64/loader/initrd')
+        extract_one(iso, initrd_path, target/'initrd')
     elif kind == 'generic-iso':
         task(filename,'working','Registering direct ISO boot...',75)
     else:
@@ -2254,11 +2262,11 @@ class App(BaseHTTPRequestHandler):
                         'echo [OllyPXE] Waiting for network carrier and IP configuration...',
                         'set IP_WAIT=0',
                         ':wait_ip',
-                        'ipconfig | findstr /i "IPv4" >nul 2>&1',
+                        'ipconfig | find "IPv4" >nul 2>&1',
                         'if not errorlevel 1 goto ip_ready',
                         'set /a IP_WAIT+=1',
-                        'if %IP_WAIT% gtr 30 (echo [OllyPXE] Warning: No IPv4 address detected yet, attempting share map anyway...) & goto ip_ready',
-                        'timeout /t 1 /nobreak >nul 2>&1',
+                        'if %IP_WAIT% gtr 30 (echo [OllyPXE] Warning: No IPv4 address detected yet, attempting share map anyway... & goto ip_ready)',
+                        'ping 127.0.0.1 -n 2 >nul 2>&1',
                         'goto wait_ip',
                         ':ip_ready',
                         'ipconfig',
@@ -2272,7 +2280,7 @@ class App(BaseHTTPRequestHandler):
                         'set /a RETRY+=1',
                         'if %RETRY% gtr 30 goto map_failed',
                         'echo [OllyPXE] Waiting for install share (attempt %RETRY%/30)...',
-                        'timeout /t 2 /nobreak >nul 2>&1',
+                        'ping 127.0.0.1 -n 3 >nul 2>&1',
                         'goto map_share',
                         ':map_failed',
                         'echo [OllyPXE] Failed to map install share. Diagnostic net use output:',
