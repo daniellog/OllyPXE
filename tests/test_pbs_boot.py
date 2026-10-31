@@ -384,6 +384,44 @@ class BootTests(unittest.TestCase):
                 thread.join()
                 server.server_close()
 
+    def test_boot_events_logging_and_api(self):
+        profile = dict(kind='pbs-native', slug='pbs', filename='pbs.iso', title='PBS', enabled=True)
+        def mock_auth(self_handler, browser=False):
+            self_handler.user = {'username': 'admin', 'role': 'admin', 'bootstrap': False}
+            return True
+        server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(pxe, 'ROOT', Path(directory)), \
+             patch.object(pxe, 'AUTH_DB', Path(directory) / 'users.sqlite3'), \
+             patch.object(pxe, 'profiles', return_value=[profile]), \
+             patch.object(pxe, 'iso_names', return_value=[]), \
+             patch.object(pxe.App, 'auth', mock_auth):
+            thread.start()
+            try:
+                base = f'http://127.0.0.1:{server.server_port}'
+                # Trigger boot.ipxe
+                urlopen(base + '/boot.ipxe').read()
+                # Trigger profile chain
+                urlopen(base + '/boot/pbs.ipxe').read()
+
+                # Check /api/boots
+                res = urlopen(base + '/api/boots')
+                self.assertEqual(res.status, 200)
+                events = json.loads(res.read().decode())
+                self.assertTrue(len(events) >= 2)
+                self.assertEqual(events[0]['stage'], 'select')
+                self.assertEqual(events[1]['stage'], 'ipxe-menu')
+
+                # Check /api/status includes boot_events
+                status_res = urlopen(base + '/api/status')
+                status_data = json.loads(status_res.read().decode())
+                self.assertIn('boot_events', status_data)
+                self.assertTrue(len(status_data['boot_events']) >= 2)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
 
 
 if __name__ == '__main__':
