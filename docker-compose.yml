@@ -27,6 +27,7 @@ services:
       OLLY_PXE_ROOT: /var/lib/olly-pxe
       OLLY_PXE_ISO_DIR: /mnt/isos
       OLLY_PXE_DOCKER_LOG_DIR: /docker-logs
+      OLLY_PXE_TRUSTED_PROXIES: "${OLLY_PXE_TRUSTED_PROXIES:-192.0.2.3}"
     ports:
       - "${OLLY_PXE_PORT:-16001}:16001"
     volumes:
