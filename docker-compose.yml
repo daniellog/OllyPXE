@@ -18,6 +18,11 @@ services:
     env_file: .env
     security_opt:
       - no-new-privileges:true
+    # Note: Running as root (default UID:GID 0:0) is required for full functionality:
+    # 7z extraction, loop mounting ISOs, and writing to root-owned volume mounts.
+    # Non-root UID/GID can be configured via OLLY_PXE_UID and OLLY_PXE_GID if host volume
+    # permissions allow.
+    user: "${OLLY_PXE_UID:-0}:${OLLY_PXE_GID:-0}"
     environment:
       OLLY_PXE_ROOT: /var/lib/olly-pxe
       OLLY_PXE_ISO_DIR: /mnt/isos

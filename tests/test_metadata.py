@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -11,51 +12,50 @@ if str(REPO_ROOT) not in sys.path:
 
 import olly_pxe as pxe
 
-
 FIXTURES = {
-    'pbs': dict(
-        paths={'boot/linux26':'boot/linux26','boot/initrd.img':'boot/initrd.img','pbs-installer.squashfs':'pbs-installer.squashfs','.disk/info':'.disk/info'},
-        header={'volume':'PBS'},
-        files={'.disk/info':"RELEASE='4.2'\nISORELEASE='1'\nISONAME='proxmox-backup-server'\nPRODUCT='pbs'\nPRODUCTLONG='Proxmox Backup Server'\n"},
-    ),
-    'casper': dict(
-        paths={'casper/vmlinuz':'casper/vmlinuz','casper/initrd':'casper/initrd','.disk/info':'.disk/info'},
-        header={},
-        files={'.disk/info':'Ubuntu-Server 24.04.4 LTS "Noble Numbat" - Release amd64 (20260210)\n'},
-    ),
-    'windows': dict(
-        paths={'sources/boot.wim':'sources/boot.wim','setup.exe':'setup.exe','sources/cversion.ini':'sources/cversion.ini'},
-        header={'implementation_id':'*Microsoft CDIMAGE UDF::Windows NT'},
-        files={'sources/cversion.ini':'[HostBuild]\nMinClient=9458.0\nMinServer=9458.0\n'},
-    ),
-    'unknown': dict(
-        paths={'images/pxeboot/vmlinuz':'images/pxeboot/vmlinuz'},
-        header={'volume':'Bazzite-Live'},
-        files={},
-    ),
-    'bazzite': dict(
-        paths={
+    'pbs': {
+        'paths': {'boot/linux26':'boot/linux26','boot/initrd.img':'boot/initrd.img','pbs-installer.squashfs':'pbs-installer.squashfs','.disk/info':'.disk/info'},
+        'header': {'volume':'PBS'},
+        'files': {'.disk/info':"RELEASE='4.2'\nISORELEASE='1'\nISONAME='proxmox-backup-server'\nPRODUCT='pbs'\nPRODUCTLONG='Proxmox Backup Server'\n"},
+    },
+    'casper': {
+        'paths': {'casper/vmlinuz':'casper/vmlinuz','casper/initrd':'casper/initrd','.disk/info':'.disk/info'},
+        'header': {},
+        'files': {'.disk/info':'Ubuntu-Server 24.04.4 LTS "Noble Numbat" - Release amd64 (20260210)\n'},
+    },
+    'windows': {
+        'paths': {'sources/boot.wim':'sources/boot.wim','setup.exe':'setup.exe','sources/cversion.ini':'sources/cversion.ini'},
+        'header': {'implementation_id':'*Microsoft CDIMAGE UDF::Windows NT'},
+        'files': {'sources/cversion.ini':'[HostBuild]\nMinClient=9458.0\nMinServer=9458.0\n'},
+    },
+    'unknown': {
+        'paths': {'images/pxeboot/vmlinuz':'images/pxeboot/vmlinuz'},
+        'header': {'volume':'Bazzite-Live'},
+        'files': {},
+    },
+    'bazzite': {
+        'paths': {
             'images/pxeboot/vmlinuz': 'images/pxeboot/vmlinuz',
             'images/pxeboot/initrd.img': 'images/pxeboot/initrd.img',
             'LiveOS/squashfs.img': 'LiveOS/squashfs.img',
         },
-        header={'volume': 'Bazzite-Live'},
-        files={},
-    ),
-    'fedora44': dict(
-        paths={
+        'header': {'volume': 'Bazzite-Live'},
+        'files': {},
+    },
+    'fedora44': {
+        'paths': {
             'boot/x86_64/loader/linux': 'boot/x86_64/loader/linux',
             'boot/x86_64/loader/initrd': 'boot/x86_64/loader/initrd',
             'liveos/squashfs.img': 'LiveOS/squashfs.img',
         },
-        header={'volume': 'Fedora-WS-Live-44'},
-        files={},
-    ),
-    'proxmox_ve': dict(
-        paths={'boot/linux26':'boot/linux26','boot/initrd.img':'boot/initrd.img','.disk/info':'.disk/info'},
-        header={'volume':'PVE'},
-        files={'.disk/info':"RELEASE='9.2'\nISORELEASE='1'\nISONAME='proxmox-ve'\nPRODUCT='pve'\nPRODUCTLONG='Proxmox VE'\n"},
-    ),
+        'header': {'volume': 'Fedora-WS-Live-44'},
+        'files': {},
+    },
+    'proxmox_ve': {
+        'paths': {'boot/linux26':'boot/linux26','boot/initrd.img':'boot/initrd.img','.disk/info':'.disk/info'},
+        'header': {'volume':'PVE'},
+        'files': {'.disk/info':"RELEASE='9.2'\nISORELEASE='1'\nISONAME='proxmox-ve'\nPRODUCT='pve'\nPRODUCTLONG='Proxmox VE'\n"},
+    },
 }
 
 
@@ -167,7 +167,7 @@ class ClonezillaTests(unittest.TestCase):
         m = self.detect()
         self.assertEqual(m['adapter'], 'clonezilla-live')
         self.assertFalse(m['injection'])
-        script = pxe.boot_script(dict(kind=m['adapter'], slug='clonezilla', args=m['boot_args']))
+        script = pxe.boot_script({'kind': m['adapter'], 'slug': 'clonezilla', 'args': m['boot_args']})
         self.assertIn('initrd=initrd.magic', script)
         self.assertNotIn('ip=dhcp', script)
         self.assertIn('fetch=http://', script)
@@ -191,7 +191,7 @@ class ClonezillaTests(unittest.TestCase):
     def test_unsafe_or_unattended_args(self):
         for suffix in (' ocs_prerun="poweroff"', ' fetch=http://other', ' ; reboot', ' ${cmd}'):
             with self.subTest(suffix=suffix):
-                self.assertIsNone(pxe.clonezilla_args(self.paths, lambda _: self.config.rstrip() + suffix))
+                self.assertIsNone(pxe.clonezilla_args(self.paths, lambda _, s=suffix: self.config.rstrip() + s))
         self.config = self.config.replace('ocs_live_batch="no"', 'ocs_live_batch="yes"')
         self.assertEqual(self.detect()['adapter'], 'generic-iso')
 
@@ -208,12 +208,12 @@ class ClonezillaTests(unittest.TestCase):
 
 class GenericIsoTests(unittest.TestCase):
     def test_boot_script_sanboots_the_iso(self):
-        script = pxe.boot_script(dict(kind='generic-iso', slug='bazzite', filename='bazzite-live.iso'))
+        script = pxe.boot_script({'kind': 'generic-iso', 'slug': 'bazzite', 'filename': 'bazzite-live.iso'})
         self.assertIn(f'sanboot http://{pxe.HOST}:{pxe.PORT}/isos/bazzite-live.iso', script)
         self.assertNotIn('/bootfiles/', script)
 
     def test_import_registers_without_extraction(self):
-        meta = dict(adapter='generic-iso', adapter_status='candidate-needs-validation', injection_state='undetermined', injection=None)
+        meta = {'adapter': 'generic-iso', 'adapter_status': 'candidate-needs-validation', 'injection_state': 'undetermined', 'injection': None}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root/'bazzite.iso').touch()
@@ -245,11 +245,11 @@ class BootRecordTests(unittest.TestCase):
     def test_apply_boot_record_promotes_only_generic(self):
         with tempfile.TemporaryDirectory() as directory:
             good = Path(directory)/'good.iso'; self._iso(good, True)
-            generic = dict(adapter='generic-iso', adapter_status='candidate-needs-validation', evidence=[])
+            generic = {'adapter': 'generic-iso', 'adapter_status': 'candidate-needs-validation', 'evidence': []}
             pxe.apply_boot_record(generic, good)
             self.assertEqual(generic['adapter_status'], 'supported-static')
             self.assertTrue(any('El Torito' in e for e in generic['evidence']))
-            casper = dict(adapter='linux-casper', adapter_status='supported-static', evidence=[])
+            casper = {'adapter': 'linux-casper', 'adapter_status': 'supported-static', 'evidence': []}
             pxe.apply_boot_record(casper, good)
             self.assertEqual(casper['adapter_status'], 'supported-static')
             self.assertEqual(casper['evidence'], [])
@@ -305,7 +305,7 @@ class MetadataLifecycleTests(unittest.TestCase):
 
     def test_unimport_keeps_iso_and_metadata(self):
         pxe.scan_iso('pbs.iso')
-        pxe.save([dict(slug='pbs', filename='pbs.iso', kind='pbs-native', title='pbs', enabled=True)])
+        pxe.save([{'slug': 'pbs', 'filename': 'pbs.iso', 'kind': 'pbs-native', 'title': 'pbs', 'enabled': True}])
         pxe.unimport_iso('pbs.iso')
         self.assertEqual(pxe.profiles(), [])
         self.assertTrue((self.isos / 'pbs.iso').exists())
@@ -353,13 +353,13 @@ class CapabilitySafetyTests(unittest.TestCase):
         with self.assertRaises(ValueError): pxe.initrd_scripts(b'unsupported')
 
     def test_render_escapes_evidence(self):
-        with mock.patch.object(pxe, 'metadata', return_value={'x': dict(injection_state='undetermined', evidence=['<script>'])}):
+        with mock.patch.object(pxe, 'metadata', return_value={'x': {'injection_state': 'undetermined', 'evidence': ['<script>']}}):
             cell = pxe.boot_cell('x', None)
             self.assertIn('&lt;script&gt;', cell)
             self.assertIn('undetermined', cell)
 
     def test_render_merges_evidence_into_one_disclosure(self):
-        meta = dict(injection_state='undetermined', evidence=['<script>', 'scripts/casper: iso-url parser'], inspection_notes=['limit'])
+        meta = {'injection_state': 'undetermined', 'evidence': ['<script>', 'scripts/casper: iso-url parser'], 'inspection_notes': ['limit']}
         with mock.patch.object(pxe, 'metadata', return_value={'x': meta}):
             cell = pxe.boot_cell('x', None)
         self.assertEqual(cell.count('<th scope="row">Evidence</th>'), 1)
@@ -369,8 +369,8 @@ class CapabilitySafetyTests(unittest.TestCase):
 
 
 class WindowsIdentityTests(unittest.TestCase):
-    WINDOWS_PATHS = {'sources/boot.wim': 'sources/boot.wim', 'setup.exe': 'setup.exe', 'sources/cversion.ini': 'sources/cversion.ini'}
-    HEADER = {'sizes': {'sources/boot.wim': 601638083}}
+    WINDOWS_PATHS: ClassVar[dict[str, str]] = {'sources/boot.wim': 'sources/boot.wim', 'setup.exe': 'setup.exe', 'sources/cversion.ini': 'sources/cversion.ini'}
+    HEADER: ClassVar[dict[str, dict[str, int]]] = {'sizes': {'sources/boot.wim': 601638083}}
     CVERSION = '[HostBuild]\nMinClient=9458.0\n'
 
     def detect(self, windows, filename, paths=None, header=None):
@@ -379,7 +379,7 @@ class WindowsIdentityTests(unittest.TestCase):
         return pxe.detect_meta(paths, header, lambda internal: self.CVERSION if internal == 'sources/cversion.ini' else None, {}, [], windows=windows, filename=filename)
 
     def test_release_from_filename_hint_with_provenance(self):
-        win = dict(major=10, minor=0, build=26100, spbuild=6584, arch='amd64', build_source='boot.wim XML', editions=11, editions_source='sources/install.wim header')
+        win = {'major': 10, 'minor': 0, 'build': 26100, 'spbuild': 6584, 'arch': 'amd64', 'build_source': 'boot.wim XML', 'editions': 11, 'editions_source': 'sources/install.wim header'}
         m = self.detect(win, 'Win11_25H2_EnglishInternational_x64.iso')
         self.assertEqual(m['os'], 'Windows 11')
         self.assertEqual(m['version'], '25H2')
@@ -394,7 +394,7 @@ class WindowsIdentityTests(unittest.TestCase):
         self.assertEqual(m['boot_wim_size'], 573)
 
     def test_build_not_mapped_to_release(self):
-        win = dict(major=10, minor=0, build=26100, build_source='boot.wim XML')
+        win = {'major': 10, 'minor': 0, 'build': 26100, 'build_source': 'boot.wim XML'}
         m = self.detect(win, 'Win11_25H2_EnglishInternational_x64.iso')
         self.assertEqual(m['build'], 26100)
         self.assertEqual(m['version'], '25H2')
@@ -402,7 +402,7 @@ class WindowsIdentityTests(unittest.TestCase):
         self.assertNotIn('24H2', m['version'])
 
     def test_build_only_without_hint(self):
-        win = dict(major=10, minor=0, build=26100, build_source='boot.wim XML')
+        win = {'major': 10, 'minor': 0, 'build': 26100, 'build_source': 'boot.wim XML'}
         m = self.detect(win, 'windows.iso')
         self.assertEqual(m['os'], 'Windows 11')
         self.assertEqual(m['version'], 'build 26100')
@@ -410,14 +410,14 @@ class WindowsIdentityTests(unittest.TestCase):
         self.assertEqual(m['version_confidence'], 'medium')
 
     def test_windows_10_build(self):
-        win = dict(major=10, minor=0, build=19045, build_source='boot.wim XML')
+        win = {'major': 10, 'minor': 0, 'build': 19045, 'build_source': 'boot.wim XML'}
         m = self.detect(win, 'Win10_22H2_English_x64.iso')
         self.assertEqual(m['os'], 'Windows 10')
         self.assertEqual(m['version'], '22H2')
         self.assertEqual(m['build'], 19045)
 
     def test_windows_7_build(self):
-        win = dict(major=6, minor=1, build=7601, spbuild=0, build_source='boot.wim XML')
+        win = {'major': 6, 'minor': 1, 'build': 7601, 'spbuild': 0, 'build_source': 'boot.wim XML'}
         m = self.detect(win, 'Win7_Pro_SP1_x64.iso')
         self.assertEqual(m['os'], 'Windows 7')
         self.assertEqual(m['build'], 7601)
@@ -430,7 +430,7 @@ class WindowsIdentityTests(unittest.TestCase):
         self.assertEqual(m['confidence'], 'low')
 
     def test_min_client_is_not_build(self):
-        win = dict(major=10, minor=0, build=26100, build_source='boot.wim XML')
+        win = {'major': 10, 'minor': 0, 'build': 26100, 'build_source': 'boot.wim XML'}
         m = self.detect(win, 'windows.iso')
         self.assertEqual(m['minimum_client_version'], '9458.0')
         self.assertNotEqual(m['minimum_client_version'], str(m['build']))
@@ -449,7 +449,7 @@ class WindowsIdentityTests(unittest.TestCase):
         self.assertEqual(w['install_type'], 'Client')
 
     def test_windows_image_meta_uses_boot_wim_and_edition_count(self):
-        with mock.patch.object(pxe, 'wim_info', side_effect=lambda iso, member, cap=pxe.WIM_XML_CAP: (('<WIM><IMAGE><WINDOWS><ARCH>9</ARCH><VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR><BUILD>26100</BUILD><SPBUILD>6584</SPBUILD></VERSION></WINDOWS></IMAGE></WIM>' if 'boot' in member else None), dict(images=11, xml_offset=6875489100, xml_size=29716))):
+        with mock.patch.object(pxe, 'wim_info', side_effect=lambda iso, member, cap=pxe.WIM_XML_CAP: (('<WIM><IMAGE><WINDOWS><ARCH>9</ARCH><VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR><BUILD>26100</BUILD><SPBUILD>6584</SPBUILD></VERSION></WINDOWS></IMAGE></WIM>' if 'boot' in member else None), {'images': 11, 'xml_offset': 6875489100, 'xml_size': 29716})):
             info = pxe.windows_image_meta('win.iso', {'sources/boot.wim': 'sources/boot.wim', 'sources/install.wim': 'sources/install.wim'})
         self.assertEqual(info['build'], 26100)
         self.assertEqual(info['build_source'], 'boot.wim XML')
@@ -526,13 +526,13 @@ class LabelEscapingTests(unittest.TestCase):
         self.assertIn('&lt;script&gt;', label)
 
     def test_filename_hint_tag_escaped(self):
-        m = dict(os='Windows 11', version='25H2', version_source='filename-hint')
+        m = {'os': 'Windows 11', 'version': '25H2', 'version_source': 'filename-hint'}
         label = pxe.os_label(m)
         self.assertIn('filename hint', label)
         self.assertIn('25H2', label)
 
     def test_boot_cell_plain_language(self):
-        meta = dict(adapter='windows', adapter_status='supported-static', boot_wim_size=573, injection_state='not-required')
+        meta = {'adapter': 'windows', 'adapter_status': 'supported-static', 'boot_wim_size': 573, 'injection_state': 'not-required'}
         with mock.patch.object(pxe, 'metadata', return_value={'x.iso': meta}):
             cell = pxe.boot_cell('x.iso', {'kind': 'windows', 'enabled': True})
         self.assertIn('Ready to boot', cell)
@@ -541,11 +541,11 @@ class LabelEscapingTests(unittest.TestCase):
         self.assertIn('Loads installation media into memory', cell)
 
     def test_boot_cell_needs_testing_and_not_supported(self):
-        with mock.patch.object(pxe, 'metadata', return_value={'a.iso': dict(adapter='unsupported', adapter_status='undetermined')}):
+        with mock.patch.object(pxe, 'metadata', return_value={'a.iso': {'adapter': 'unsupported', 'adapter_status': 'undetermined'}}):
             self.assertIn('Not supported yet', pxe.boot_cell('a.iso', {'kind': 'unsupported'}))
-        with mock.patch.object(pxe, 'metadata', return_value={'b.iso': dict(adapter='unsupported', adapter_status='candidate-needs-validation')}):
+        with mock.patch.object(pxe, 'metadata', return_value={'b.iso': {'adapter': 'unsupported', 'adapter_status': 'candidate-needs-validation'}}):
             self.assertIn('Needs testing', pxe.boot_cell('b.iso', {'kind': 'unsupported'}))
-        with mock.patch.object(pxe, 'metadata', return_value={'c.iso': dict(adapter='unsupported', adapter_status='undetermined')}):
+        with mock.patch.object(pxe, 'metadata', return_value={'c.iso': {'adapter': 'unsupported', 'adapter_status': 'undetermined'}}):
             self.assertIn('Not imported', pxe.boot_cell('c.iso', None))
 
 
@@ -558,7 +558,9 @@ class ActivityLogTests(unittest.TestCase):
 
 class FetchUrlTests(unittest.TestCase):
     def test_fetch_downloads_then_scans(self):
-        import http.server, threading as th, tempfile
+        import http.server
+        import tempfile
+        import threading as th
         from pathlib import Path
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -582,15 +584,13 @@ class FetchUrlTests(unittest.TestCase):
 
     def test_fetch_rejects_bad_urls(self):
         for url in ('file:///tmp/x.iso', 'ftp://host/x.iso', 'http://host/notiso', ''):
-            with self.subTest(url=url):
-                with mock.patch.object(pxe, 'iso_names', return_value=[]):
-                    with self.assertRaises(ValueError): pxe.fetch_url(url)
+            with self.subTest(url=url), mock.patch.object(pxe, 'iso_names', return_value=[]), self.assertRaises(ValueError):
+                pxe.fetch_url(url)
 
     def test_fetch_blocks_loopback_and_link_local(self):
         for url in ('http://127.0.0.1/x.iso', 'http://169.254.169.254/meta.iso', 'http://[::1]/x.iso'):
-            with self.subTest(url=url):
-                with mock.patch.object(pxe, 'iso_names', return_value=[]):
-                    with self.assertRaises(ValueError): pxe.fetch_url(url)
+            with self.subTest(url=url), mock.patch.object(pxe, 'iso_names', return_value=[]), self.assertRaises(ValueError):
+                pxe.fetch_url(url)
 
 
 class ServiceLogTests(unittest.TestCase):
@@ -607,30 +607,27 @@ class ServiceLogTests(unittest.TestCase):
         self.assertLess(out.index('line 4'), out.index('line 0'))
 
     def test_docker_logs_missing_returns_none(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with mock.patch.object(pxe, 'DOCKER_LOG_DIR', Path(directory)):
-                self.assertIsNone(pxe.docker_logs(host='deadbeef'))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(pxe, 'DOCKER_LOG_DIR', Path(directory)):
+            self.assertIsNone(pxe.docker_logs(host='deadbeef'))
 
 
 class CatalogTests(unittest.TestCase):
     def test_default_catalog_contains_expected_distros(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with mock.patch.object(pxe, 'ROOT', Path(directory)):
-                cat = pxe.load_catalog()
-                self.assertGreaterEqual(len(cat), 12)
-                names = {item['name'] for item in cat}
-                self.assertTrue(any('Debian' in n and 'Netinst' in n for n in names))
-                self.assertTrue(any('Alpine' in n for n in names))
-                self.assertTrue(any('Ubuntu Desktop' in n for n in names))
-                self.assertTrue(any('Clonezilla' in n for n in names))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(pxe, 'ROOT', Path(directory)):
+            cat = pxe.load_catalog()
+            self.assertGreaterEqual(len(cat), 12)
+            names = {item['name'] for item in cat}
+            self.assertTrue(any('Debian' in n and 'Netinst' in n for n in names))
+            self.assertTrue(any('Alpine' in n for n in names))
+            self.assertTrue(any('Ubuntu Desktop' in n for n in names))
+            self.assertTrue(any('Clonezilla' in n for n in names))
 
     def test_catalog_save_and_load(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with mock.patch.object(pxe, 'ROOT', Path(directory)):
-                sample = [{'name': 'Custom Linux', 'desc': 'Test', 'category': 'os', 'url': 'http://example.com/custom.iso', 'filename': 'custom.iso'}]
-                pxe.save_catalog(sample)
-                loaded = pxe.load_catalog()
-                self.assertEqual(loaded, sample)
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(pxe, 'ROOT', Path(directory)):
+            sample = [{'name': 'Custom Linux', 'desc': 'Test', 'category': 'os', 'url': 'http://example.com/custom.iso', 'filename': 'custom.iso'}]
+            pxe.save_catalog(sample)
+            loaded = pxe.load_catalog()
+            self.assertEqual(loaded, sample)
 
     def test_catalog_scrape_updates_entries(self):
         sample = [

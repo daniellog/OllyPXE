@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import http.client
 import json
 import sys
@@ -8,7 +9,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
-from urllib.error import HTTPError
+from urllib.error import URLError
 from urllib.request import urlopen
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +29,8 @@ class SecurityTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown(); self.thread.join(); self.server.server_close()
         pxe.AUTH_FAIL_LOG.clear()
+        pxe.LOGIN_ATTEMPTS.clear()
+        pxe.SESSIONS.clear()
 
     def request(self, path, method='GET', headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
@@ -94,13 +97,13 @@ class SecurityTests(unittest.TestCase):
     def test_subprocess_uses_argument_vectors(self):
         # The app never shells out; every external call is a list argv.
         import subprocess
-        with mock.patch.object(subprocess, 'Popen') as popen, \
-             mock.patch.object(subprocess, 'run') as run:
+        with (
+            mock.patch.object(subprocess, 'Popen') as popen,
+            mock.patch.object(subprocess, 'run'),
+        ):
             popen.return_value.stdout = None
-            try:
+            with contextlib.suppress(AttributeError, ValueError, OSError):
                 pxe.bounded_run(['7z', 'l', 'x.iso'], 1024)
-            except Exception:
-                pass
             popen.assert_called_once()
             call = popen.call_args[0][0]
             self.assertIsInstance(call, list)
@@ -341,9 +344,95 @@ class SecurityTests(unittest.TestCase):
                     pxe.fetch_url(url)
         # redirect to a blocked host is refused
         req = mock.Mock()
-        with mock.patch.object(pxe, '_blocked_address', side_effect=lambda h: h == '127.0.0.1'):
-            with self.assertRaises(Exception):
-                pxe._SafeRedirect().redirect_request(req, None, 302, 'Found', {}, 'http://127.0.0.1/evil.iso')
+        with (
+            mock.patch.object(pxe, '_blocked_address', side_effect=lambda h: h == '127.0.0.1'),
+            self.assertRaises(URLError),
+        ):
+            pxe._SafeRedirect().redirect_request(req, None, 302, 'Found', {}, 'http://127.0.0.1/evil.iso')
+
+    # --- Rate Limiting, Request Limits & Client IP ---
+
+    def test_login_rate_limiting_returns_429(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(pxe, 'ROOT', Path(directory)), \
+             mock.patch.object(pxe, 'AUTH_DB', Path(directory) / 'users.sqlite3'):
+            pxe.create_user('rate-target', 'correct-password')
+            headers = {'Content-Type': 'application/x-www-form-urlencoded'}
+            payload = 'username=rate-target&password=wrong-password'
+
+            for _ in range(pxe.LOGIN_RATE_LIMIT_MAX):
+                conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+                conn.request('POST', '/login', payload, headers)
+                resp = conn.getresponse(); resp.read(); conn.close()
+                self.assertEqual(resp.status, 401)
+
+            # Next attempt from same IP/user triggers 429
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+            conn.request('POST', '/login', payload, headers)
+            resp = conn.getresponse(); resp.read(); conn.close()
+            self.assertEqual(resp.status, 429)
+
+            # Once the window expires, attempts are allowed again and a successful login resets the entry
+            pxe.LOGIN_ATTEMPTS[('127.0.0.1', 'rate-target')]['time'] -= pxe.LOGIN_RATE_LIMIT_WINDOW + 1
+            conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+            conn.request('POST', '/login', 'username=rate-target&password=correct-password', headers)
+            resp = conn.getresponse(); resp.read(); conn.close()
+            self.assertEqual(resp.status, 303)
+            self.assertNotIn(('127.0.0.1', 'rate-target'), pxe.LOGIN_ATTEMPTS)
+
+    def test_client_ip_resolution(self):
+        handler = pxe.App.__new__(pxe.App)
+        handler.headers = {'X-Forwarded-For': '1.2.3.4, 198.51.100.42'}
+        handler.client_address = ('192.0.2.3', 54321)
+        with mock.patch.object(pxe, 'TRUSTED_PROXIES', {'192.0.2.3'}):
+            self.assertEqual(handler.client_ip, '198.51.100.42')
+        # Untrusted peer: header ignored (prevents rate-limit bypass via spoofing).
+        with mock.patch.object(pxe, 'TRUSTED_PROXIES', set()):
+            self.assertEqual(handler.client_ip, '192.0.2.3')
+
+        handler.headers = {}
+        handler.client_address = ('192.0.2.99', 54321)
+        self.assertEqual(handler.client_ip, '192.0.2.99')
+
+        handler.client_address = None
+        self.assertEqual(handler.client_ip, '127.0.0.1')
+
+    def test_body_length_constraints(self):
+        handler = pxe.App.__new__(pxe.App)
+        errors = []
+        handler.send_error = lambda code, msg='': errors.append((code, msg))
+
+        # Missing Content-Length, allow_empty=False
+        handler.headers = {}
+        self.assertIsNone(handler.body_length(4096, allow_empty=False))
+        self.assertEqual(errors[-1][0], 413)
+
+        # Missing Content-Length, allow_empty=True
+        self.assertEqual(handler.body_length(4096, allow_empty=True), 0)
+
+        # Invalid Content-Length
+        handler.headers = {'Content-Length': 'invalid'}
+        self.assertIsNone(handler.body_length(4096))
+        self.assertEqual(errors[-1][0], 400)
+
+        # Negative Content-Length
+        handler.headers = {'Content-Length': '-1'}
+        self.assertIsNone(handler.body_length(4096))
+        self.assertEqual(errors[-1][0], 400)
+
+        # Empty body not permitted
+        handler.headers = {'Content-Length': '0'}
+        self.assertIsNone(handler.body_length(4096, allow_empty=False))
+        self.assertEqual(errors[-1][0], 413)
+
+        # Body exceeds cap
+        handler.headers = {'Content-Length': '5000'}
+        self.assertIsNone(handler.body_length(4096))
+        self.assertEqual(errors[-1][0], 413)
+
+        # Valid length within cap
+        handler.headers = {'Content-Length': '256'}
+        self.assertEqual(handler.body_length(4096), 256)
 
 
 if __name__ == '__main__':

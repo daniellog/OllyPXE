@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
 """HTTP boot server and ISO catalogue for OllyPXE."""
 import base64
-from contextlib import contextmanager
 import hashlib
 import hmac
 import html
 import io
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
+import selectors
+import shlex
 import shutil
 import socket
 import sqlite3
-import logging
-import subprocess
-import threading
-import selectors
-import time
-import tempfile
 import stat
 import struct
+import subprocess
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 SCAN_VERSION = 6
 SCAN_LOCK = threading.Lock()
@@ -144,9 +147,7 @@ def safe_driver_path(rel):
         if stem in DOS_DEVICE_NAMES:
             return False
     leaf_ext = Path(parts[-1]).suffix.lower()
-    if leaf_ext not in DRIVER_ALLOWED_EXTS:
-        return False
-    return True
+    return leaf_ext in DRIVER_ALLOWED_EXTS
 
 
 def initrd_scripts(data):
@@ -215,7 +216,7 @@ def media_capability(paths, read, scripts, notes):
     embedded = http = False
     for name, text in scripts.items():
         code = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
-        for variable in re.findall(r'^\s*(\w+)=[\"\']/proxmox\.iso[\"\']\s*$', code, re.M):
+        for variable in re.findall(r'^\s*(\w+)=[\"\']/proxmox\.iso[\"\']\s*$', code, re.MULTILINE):
             if len(re.findall(r'\b' + re.escape(variable) + r'=', code)) == 1:
                 code = re.sub(r'\$\{' + re.escape(variable) + r'\}|\$' + re.escape(variable) + r'\b', '/proxmox.iso', code)
         if re.search(r'\[\s+-[efs]\s+[\"\']?/proxmox\.iso[\"\']?\s*\]', code) and re.search(r'\bmount\b[^\n]*\s[\"\']?/proxmox\.iso(?:[\"\']?\s|$)', code):
@@ -237,18 +238,16 @@ def media_capability(paths, read, scripts, notes):
     configs = [p for p in paths if p.endswith(('.cfg', '.conf')) and p.startswith(('boot/', 'isolinux/', 'syslinux/', 'efi/'))][:8]
     for name in configs:
         text = read(paths[name]) or ''
-        lines = [line.strip()[:240] for line in text.splitlines() if re.match(r'\s*(linux|linuxefi|append|initrd|initrdefi)\s', line, re.I)]
+        lines = [line.strip()[:240] for line in text.splitlines() if re.match(r'\s*(linux|linuxefi|append|initrd|initrdefi)\s', line, re.IGNORECASE)]
         evidence.extend(name + ': ' + line for line in lines[:3])
     state = 'undetermined'
     if embedded and not http: state = 'required'
     if http and not embedded: state = 'not-required'
-    return dict(injection_state=state, injection={'required': True, 'not-required': False}.get(state),
-                capability_confidence='medium' if state != 'undetermined' else 'low',
-                evidence=evidence[:32], inspection_notes=notes,
-                rationale='Static handoff pattern; not proof of bootability. Required means required by detected embedded-media route.' if state != 'undetermined' else 'No unambiguous supported handoff established; missing evidence is not evidence that injection is unnecessary.')
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+    return {'injection_state': state, 'injection': {'required': True, 'not-required': False}.get(state),
+                'capability_confidence': 'medium' if state != 'undetermined' else 'low',
+                'evidence': evidence[:32], 'inspection_notes': notes,
+                'rationale': 'Static handoff pattern; not proof of bootability. Required means required by detected embedded-media route.' if state != 'undetermined' else 'No unambiguous supported handoff established; missing evidence is not evidence that injection is unnecessary.'}
+
 
 ROOT = Path(os.getenv('OLLY_PXE_ROOT', '/var/lib/olly-pxe'))
 ISOS = Path(os.getenv('OLLY_PXE_ISO_DIR', '/mnt/isos'))
@@ -277,6 +276,11 @@ SESSIONS = {}
 SESSION_TTL = 8 * 60 * 60
 AUTH_FAIL_LOG = {}
 AUTH_FAIL_DEBOUNCE_SEC = 60
+LOGIN_ATTEMPTS = {}
+LOGIN_RATE_LIMIT_WINDOW = 300
+LOGIN_RATE_LIMIT_MAX = 5
+# X-Forwarded-For is honoured only from these peers (e.g. NPMplus 192.0.2.3); otherwise it is spoofable.
+TRUSTED_PROXIES = {p.strip() for p in os.environ.get('OLLY_PXE_TRUSTED_PROXIES', '').split(',') if p.strip()}
 DEFAULT_SETTINGS = {
     'mode_timeout_ms': 10000,
     'default_mode': 'mode-1080p',
@@ -304,7 +308,7 @@ def record_boot(client_ip, label, stage='menu', details=''):
             connection.execute('INSERT INTO boot_events (timestamp, client_ip, stage, label, details) VALUES (?, ?, ?, ?, ?)',
                                (int(now), client_ip, stage, label, details))
             connection.execute('DELETE FROM boot_events WHERE id NOT IN (SELECT id FROM boot_events ORDER BY id DESC LIMIT 500)')
-    except Exception as exc:
+    except (sqlite3.Error, OSError) as exc:
         LOG.warning('Failed to persist boot event: %s', exc)
 
 
@@ -312,8 +316,9 @@ def list_boot_events(limit=100):
     try:
         with auth_db() as connection:
             rows = connection.execute('SELECT id, timestamp, client_ip, stage, label, details FROM boot_events ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
-            return [dict(id=r[0], timestamp=r[1], client_ip=r[2], stage=r[3], label=r[4], details=r[5]) for r in rows]
-    except Exception:
+            return [{'id': r[0], 'timestamp': r[1], 'client_ip': r[2], 'stage': r[3], 'label': r[4], 'details': r[5]} for r in rows]
+    except (sqlite3.Error, OSError) as exc:
+        LOG.warning('Failed to list boot events: %s', exc)
         return []
 
 
@@ -359,8 +364,8 @@ def enabled_admin_count(connection):
 
 def list_users():
     with auth_db() as connection:
-        users = [dict(username=row[0], role=row[1], enabled=bool(row[2]), created_at=row[3], updated_at=row[4], bootstrap=False) for row in connection.execute('SELECT username, role, enabled, created_at, updated_at FROM users ORDER BY username')]
-        if enabled_admin_count(connection) == 0 and PASSWORD: users.insert(0, dict(username=USER, role='admin', enabled=True, created_at=None, updated_at=None, bootstrap=True))
+        users = [{'username': row[0], 'role': row[1], 'enabled': bool(row[2]), 'created_at': row[3], 'updated_at': row[4], 'bootstrap': False} for row in connection.execute('SELECT username, role, enabled, created_at, updated_at FROM users ORDER BY username')]
+        if enabled_admin_count(connection) == 0 and PASSWORD: users.insert(0, {'username': USER, 'role': 'admin', 'enabled': True, 'created_at': None, 'updated_at': None, 'bootstrap': True})
         return users
 
 
@@ -432,8 +437,8 @@ def authenticate(header):
     with auth_db() as connection:
         row = connection.execute('SELECT salt, password_hash, role FROM users WHERE username=? AND enabled=1', (username,)).fetchone()
         bootstrap = enabled_admin_count(connection) == 0
-    if row and hmac.compare_digest(password_hash(password, row[0]), row[1]): return dict(username=username, role=row[2], bootstrap=False)
-    if bootstrap and PASSWORD and hmac.compare_digest(username, USER) and hmac.compare_digest(password, PASSWORD): return dict(username=username, role='admin', bootstrap=True)
+    if row and hmac.compare_digest(password_hash(password, row[0]), row[1]): return {'username': username, 'role': row[2], 'bootstrap': False}
+    if bootstrap and PASSWORD and hmac.compare_digest(username, USER) and hmac.compare_digest(password, PASSWORD): return {'username': username, 'role': 'admin', 'bootstrap': True}
     return None
 
 
@@ -480,8 +485,9 @@ def load_catalog():
         stored = json.loads(target.read_text(encoding='utf-8'))
         if isinstance(stored, list) and stored:
             return stored
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        if target.exists():
+            LOG.warning('Failed to load catalog from %s: %s', target, exc)
     return [dict(it) for it in DEFAULT_CATALOG]
 
 def save_catalog(items):
@@ -497,8 +503,9 @@ def load_driver_catalog():
         stored = json.loads(target.read_text(encoding='utf-8'))
         if isinstance(stored, list) and stored:
             return stored
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        if target.exists():
+            LOG.warning('Failed to load driver catalog from %s: %s', target, exc)
     return [dict(it) for it in DEFAULT_DRIVER_CATALOG]
 
 def save_driver_catalog(items):
@@ -538,18 +545,18 @@ def scrape_catalog_updates(catalog):
         m_desk = re.findall(r'href=[\x22\x27](ubuntu-24\.04(?:\.\d+)?-desktop-amd64\.iso)[\x22\x27]', body)
         m_srv = re.findall(r'href=[\x22\x27](ubuntu-24\.04(?:\.\d+)?-live-server-amd64\.iso)[\x22\x27]', body)
         if m_desk:
-            latest_desk = sorted(set(m_desk))[-1]
+            latest_desk = max(set(m_desk))
             for it in items:
                 if it.get('filename', '').startswith('ubuntu-') and 'desktop' in it.get('filename', ''):
                     it['filename'] = latest_desk
                     it['url'] = f'https://releases.ubuntu.com/24.04/{latest_desk}'
         if m_srv:
-            latest_srv = sorted(set(m_srv))[-1]
+            latest_srv = max(set(m_srv))
             for it in items:
                 if it.get('filename', '').startswith('ubuntu-') and 'live-server' in it.get('filename', ''):
                     it['filename'] = latest_srv
                     it['url'] = f'https://releases.ubuntu.com/24.04/{latest_srv}'
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for Ubuntu: %s', exc)
 
     # Debian
@@ -557,13 +564,13 @@ def scrape_catalog_updates(catalog):
         body = fetch_catalog_url('https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/').decode('utf-8', 'ignore')
         m_deb = re.findall(r'href=[\x22\x27](debian-(\d+\.\d+\.\d+)-amd64-netinst\.iso)[\x22\x27]', body)
         if m_deb:
-            latest_deb, ver = sorted(set(m_deb), key=lambda x: [int(n) for n in x[1].split('.')])[-1]
+            latest_deb, ver = max(set(m_deb), key=lambda x: [int(n) for n in x[1].split('.')])
             for it in items:
                 if 'debian' in it.get('filename', '').lower():
                     it['filename'] = latest_deb
                     it['name'] = f'Debian {ver} Netinst'
                     it['url'] = f'https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/{latest_deb}'
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for Debian: %s', exc)
 
     # Alpine
@@ -571,13 +578,13 @@ def scrape_catalog_updates(catalog):
         body = fetch_catalog_url('https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/').decode('utf-8', 'ignore')
         m_alp = re.findall(r'href=[\x22\x27](alpine-standard-([\d.]+)-x86_64\.iso)[\x22\x27]', body)
         if m_alp:
-            latest_alp, ver = sorted(set(m_alp), key=lambda x: [int(n) for n in x[1].split('.')])[-1]
+            latest_alp, ver = max(set(m_alp), key=lambda x: [int(n) for n in x[1].split('.')])
             for it in items:
                 if 'alpine' in it.get('filename', '').lower():
                     it['filename'] = latest_alp
                     it['name'] = f'Alpine Linux Standard {ver}'
                     it['url'] = f'https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/{latest_alp}'
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for Alpine: %s', exc)
 
     # Linux Mint
@@ -585,14 +592,14 @@ def scrape_catalog_updates(catalog):
         body = fetch_catalog_url('https://mirrors.kernel.org/linuxmint/stable/').decode('utf-8', 'ignore')
         vers = re.findall(r'href=[\x22\x27](\d+(?:\.\d+)?)/?[\x22\x27]', body)
         if vers:
-            latest_mint = sorted(set(vers), key=lambda v: [int(x) for x in v.split('.')])[-1]
+            latest_mint = max(set(vers), key=lambda v: [int(x) for x in v.split('.')])
             fname = f'linuxmint-{latest_mint}-cinnamon-64bit.iso'
             for it in items:
                 if 'linuxmint' in it.get('filename', '').lower():
                     it['filename'] = fname
                     it['name'] = f'Linux Mint {latest_mint} Cinnamon'
                     it['url'] = f'https://mirrors.kernel.org/linuxmint/stable/{latest_mint}/{fname}'
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for Mint: %s', exc)
 
     # Fedora
@@ -600,17 +607,17 @@ def scrape_catalog_updates(catalog):
         body = fetch_catalog_url('https://dl.fedoraproject.org/pub/fedora/linux/releases/').decode('utf-8', 'ignore')
         f_vers = [v for v in re.findall(r'href=[\x22\x27](\d+)/?[\x22\x27]', body) if int(v) >= 38]
         if f_vers:
-            latest_fed = sorted(set(f_vers), key=int)[-1]
+            latest_fed = max(set(f_vers), key=int)
             fed_iso_body = fetch_catalog_url(f'https://dl.fedoraproject.org/pub/fedora/linux/releases/{latest_fed}/Workstation/x86_64/iso/').decode('utf-8', 'ignore')
             m_fed = re.findall(r'href=[\x22\x27](Fedora-Workstation-Live-[\w.-]+\.iso)[\x22\x27]', fed_iso_body)
             if m_fed:
-                latest_fed_iso = sorted(set(m_fed))[-1]
+                latest_fed_iso = max(set(m_fed))
                 for it in items:
                     if 'fedora' in it.get('filename', '').lower():
                         it['filename'] = latest_fed_iso
                         it['name'] = f'Fedora Workstation {latest_fed}'
                         it['url'] = f'https://dl.fedoraproject.org/pub/fedora/linux/releases/{latest_fed}/Workstation/x86_64/iso/{latest_fed_iso}'
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for Fedora: %s', exc)
 
     # CachyOS
@@ -618,13 +625,13 @@ def scrape_catalog_updates(catalog):
         body = fetch_catalog_url('https://mirror.cachyos.org/ISO/desktop/').decode('utf-8', 'ignore')
         dirs = re.findall(r'href=[\x22\x27](\d{4,8})/?[\x22\x27]', body)
         if dirs:
-            latest_cachy = sorted(set(dirs))[-1]
+            latest_cachy = max(set(dirs))
             cachy_fname = f'cachyos-desktop-linux-{latest_cachy}.iso'
             for it in items:
                 if 'cachyos' in it.get('filename', '').lower():
                     it['filename'] = cachy_fname
                     it['url'] = f'https://mirror.cachyos.org/ISO/desktop/{latest_cachy}/{cachy_fname}'
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for CachyOS: %s', exc)
 
     # Clonezilla
@@ -641,7 +648,7 @@ def scrape_catalog_updates(catalog):
                         it['filename'] = iso_name
                         it['url'] = f'https://downloads.sourceforge.net/project/clonezilla/clonezilla_live_stable/{ver}/{iso_name}'
                 break
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for Clonezilla: %s', exc)
 
     # GParted
@@ -658,7 +665,7 @@ def scrape_catalog_updates(catalog):
                         it['filename'] = iso_name
                         it['url'] = f'https://downloads.sourceforge.net/project/gparted/gparted-live-stable/{ver}/{iso_name}'
                 break
-    except Exception as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, IndexError, KeyError) as exc:
         LOG.debug('Catalog update failed for GParted: %s', exc)
 
     return items
@@ -676,7 +683,7 @@ def refresh_catalog_loop():
     while True:
         try:
             refresh_catalog()
-        except Exception as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, json.JSONDecodeError, RuntimeError) as exc:
             LOG.warning('Catalog refresh background task failed: %s', exc)
         time.sleep(24 * 3600)
 
@@ -687,7 +694,7 @@ def iso_names():
 def iso_library():
     imported={p['filename']:p for p in profiles()}
     meta=metadata()
-    return [dict(filename=name,size=(ISOS/name).stat().st_size,profile=imported.get(name),meta=meta.get(name)) for name in iso_names()]
+    return [{'filename': name,'size': (ISOS/name).stat().st_size,'profile': imported.get(name),'meta': meta.get(name)} for name in iso_names()]
 
 def iso_scan(iso):
     listing = bounded_run(['7z','l','-slt',str(iso)], 8 * 1024 * 1024).decode('utf-8', 'replace')
@@ -723,7 +730,7 @@ def iso_read(iso, internal):
         return None
 
 def _shell_vals(text):
-    return {k: v for k, v in re.findall(r"^(\w+)=['\"]?([^'\"\r\n]*)['\"]?$", text, re.M)}
+    return {k: v for k, v in re.findall(r"^(\w+)=['\"]?([^'\"\r\n]*)['\"]?$", text, re.MULTILINE)}
 
 
 def _wim_reshdr(data, off):
@@ -775,9 +782,9 @@ def wim_info(iso, member, cap=WIM_XML_CAP, timeout=90):
         header = _readn(proc.stdout, 208, deadline)
         if len(header) < 208 or header[:8] != WIM_MAGIC:
             return None, None
-        info = dict(images=int.from_bytes(header[0x2c:0x30], 'little'),
-                    wim_version=int.from_bytes(header[0x0c:0x10], 'little'))
-        size, flags, offset, usize = _wim_reshdr(header, 0x48)
+        info = {'images': int.from_bytes(header[0x2c:0x30], 'little'),
+                    'wim_version': int.from_bytes(header[0x0c:0x10], 'little')}
+        _size, _flags, offset, usize = _wim_reshdr(header, 0x48)
         info['xml_offset'], info['xml_size'] = offset, usize
         if not (0 < usize <= WIM_XML_MAX) or offset + usize > cap:
             return None, info
@@ -805,15 +812,15 @@ def _xml_tag(xml, tag):
 
 def _parse_windows_xml(xml):
     arch = _xml_tag(xml, 'ARCH')
-    return dict(
-        major=_int_or_none(_xml_tag(xml, 'MAJOR')),
-        minor=_int_or_none(_xml_tag(xml, 'MINOR')),
-        build=_int_or_none(_xml_tag(xml, 'BUILD')),
-        spbuild=_int_or_none(_xml_tag(xml, 'SPBUILD')),
-        arch=ARCH_NAMES.get(arch, arch),
-        edition_id=_xml_tag(xml, 'EDITIONID'),
-        install_type=_xml_tag(xml, 'INSTALLATIONTYPE'),
-    )
+    return {
+        'major': _int_or_none(_xml_tag(xml, 'MAJOR')),
+        'minor': _int_or_none(_xml_tag(xml, 'MINOR')),
+        'build': _int_or_none(_xml_tag(xml, 'BUILD')),
+        'spbuild': _int_or_none(_xml_tag(xml, 'SPBUILD')),
+        'arch': ARCH_NAMES.get(arch, arch),
+        'edition_id': _xml_tag(xml, 'EDITIONID'),
+        'install_type': _xml_tag(xml, 'INSTALLATIONTYPE'),
+    }
 
 
 def windows_image_meta(iso, paths):
@@ -893,7 +900,6 @@ def clonezilla_args(paths, read):
         args = match.group(1).strip() if match else ''
         if len(args) > 4096 or re.search(r'[$`;&|<>\\\\\x00-\x1f]', args):
             return None
-        import shlex
         try:
             tokens = shlex.split(args)
         except ValueError:
@@ -908,21 +914,21 @@ def clonezilla_args(paths, read):
 
 
 def _volume_identity(label):
-    match = re.match(r'^alpine-\w+\s+(\d+(?:\.\d+)+)', label, re.I)
+    match = re.match(r'^alpine-\w+\s+(\d+(?:\.\d+)+)', label, re.IGNORECASE)
     if match: return 'Alpine Linux', match.group(1)
-    match = re.match(r'^ARCH[_-]?(\d{6})$', label, re.I)
+    match = re.match(r'^ARCH[_-]?(\d{6})$', label, re.IGNORECASE)
     if match: return 'Arch Linux', match.group(1)
-    match = re.match(r'^Debian\s+(\d+(?:\.\d+)+)', label, re.I)
+    match = re.match(r'^Debian\s+(\d+(?:\.\d+)+)', label, re.IGNORECASE)
     if match: return 'Debian', match.group(1)
-    match = re.match(r'^Fedora-(?:WS|Workstation|Server|Silverblue|Kinoite)-Live-(\d+)', label, re.I)
+    match = re.match(r'^Fedora-(?:WS|Workstation|Server|Silverblue|Kinoite)-Live-(\d+)', label, re.IGNORECASE)
     if match: return 'Fedora', match.group(1)
-    if re.match(r'^(?:CorePure64|CorePlus|TinyCore|Core)\b', label, re.I): return 'Tiny Core Linux', None
+    if re.match(r'^(?:CorePure64|CorePlus|TinyCore|Core)\b', label, re.IGNORECASE): return 'Tiny Core Linux', None
     return None
 
 
 def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, filename=None):
-    meta = dict(os='unknown', version='unknown', codename=None, source='none',
-                confidence='none', adapter='unsupported', injection=None, arch=None, scan_version=SCAN_VERSION)
+    meta = {'os': 'unknown', 'version': 'unknown', 'codename': None, 'source': 'none',
+                'confidence': 'none', 'adapter': 'unsupported', 'injection': None, 'arch': None, 'scan_version': SCAN_VERSION}
     has_dracut_boot = (
         ('images/pxeboot/vmlinuz' in paths and 'images/pxeboot/initrd.img' in paths) or
         ('boot/x86_64/loader/linux' in paths and 'boot/x86_64/loader/initrd' in paths)
@@ -947,9 +953,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     if layout_adapter == 'windows':
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Existing Windows wimboot/SMB adapter uses extracted setup media, not ISO injection.')
         meta['evidence'].append('sources/boot.wim + setup.exe: existing Windows adapter layout')
-    elif layout_adapter in ('pbs-native', 'pve-native') and meta['injection_state'] == 'required':
-        meta['adapter_status'] = 'supported-static'
-    elif layout_adapter in ('linux-casper', 'clonezilla-live') and meta['injection_state'] == 'not-required':
+    elif layout_adapter in ('pbs-native', 'pve-native') and meta['injection_state'] == 'required' or layout_adapter in ('linux-casper', 'clonezilla-live') and meta['injection_state'] == 'not-required':
         meta['adapter_status'] = 'supported-static'
     elif layout_adapter == 'dracut-cifs':
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Dracut live ISO loopback via guest CIFS share.')
@@ -1001,9 +1005,9 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
             arch = re.search(r'\b(amd64|x86_64|i386|arm64)\b', first)
             if arch: meta['arch'] = arch.group(1)
     elif treeinfo:
-        name = re.search(r'^\s*name\s*=\s*(.+)$', treeinfo, re.M)
-        ver = re.search(r'^\s*version\s*=\s*(.+)$', treeinfo, re.M)
-        arch = re.search(r'^\s*arch\s*=\s*(.+)$', treeinfo, re.M)
+        name = re.search(r'^\s*name\s*=\s*(.+)$', treeinfo, re.MULTILINE)
+        ver = re.search(r'^\s*version\s*=\s*(.+)$', treeinfo, re.MULTILINE)
+        arch = re.search(r'^\s*arch\s*=\s*(.+)$', treeinfo, re.MULTILINE)
         if name: meta['os'] = name.group(1).strip()
         if ver: meta['version'] = ver.group(1).strip()
         if arch: meta['arch'] = arch.group(1).strip()
@@ -1171,7 +1175,7 @@ def scan_worker(filename):
         meta = scan_iso(filename)
         task(filename, 'ready', f"Detected: {meta['os']} {meta['version']}", 100)
         event(f"Scan complete: {meta['os']} {meta['version']}", filename)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         task(filename, 'error', str(exc)[:300]); event('Scan failed: ' + str(exc)[:200], filename)
 
 def extract_one(iso, internal, target):
@@ -1236,7 +1240,7 @@ def ensure_virtio_drivers():
                     candidates.append(p)
     if not candidates:
         return
-    iso_path = sorted(candidates)[0]
+    iso_path = min(candidates)
     for component in VIRTIO_COMPONENTS:
         leaf = component.lower()
         dest = DRIVERS / ('virtio-' + leaf)
@@ -1289,7 +1293,7 @@ def driver_packages():
 
 def wim_image_count(boot_wim):
     info = subprocess.run(['wimlib-imagex', 'info', str(boot_wim)],
-                          capture_output=True, text=True).stdout
+                          capture_output=True, text=True, check=True).stdout
     match = re.search(r'Image Count:\s*(\d+)', info)
     return int(match.group(1)) if match else 1
 
@@ -1431,7 +1435,7 @@ def import_iso(filename, inject_drivers=False):
         task(filename,'working','Registering direct ISO boot...',75)
     else:
         raise ValueError('Unsupported ISO layout')
-    profile = dict(slug=slug, filename=filename, kind=kind, title=iso.stem, enabled=True)
+    profile = {'slug': slug, 'filename': filename, 'kind': kind, 'title': iso.stem, 'enabled': True}
     if injected: profile['inject_drivers'] = True
     if kind == 'clonezilla-live': profile['args'] = meta['boot_args']
     if kind == 'dracut-cifs': profile['volume'] = meta.get('volume') or 'Bazzite-Live'
@@ -1452,7 +1456,7 @@ def import_worker(filename, inject_drivers=False):
         profile=import_iso(filename, inject_drivers)
         task(filename,'ready',f"Ready: {profile['kind']}",100)
         event(f"Imported as {profile['kind']}", filename)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         task(filename,'error',str(exc)[:300]); event('Import failed: ' + str(exc)[:200], filename)
 
 def delete_worker(filename):
@@ -1460,7 +1464,7 @@ def delete_worker(filename):
         task(filename, 'working', 'Deleting ISO and boot files...', 50)
         remove_iso(filename)
         task(filename, 'ready', 'Deleted', 100)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         task(filename, 'error', str(exc)[:300])
         event('Delete failed: ' + str(exc)[:200], filename)
 
@@ -1534,7 +1538,7 @@ def validate_fetch_url(url, filename=None):
 def fetch_worker(url, name):
     try:
         fetch_url(url, name)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         task(name, 'error', str(exc)[:300])
         event('URL fetch failed: ' + str(exc)[:200], name)
 
@@ -1563,18 +1567,17 @@ def fetch_url(url, filename=None):
                     pct = 0
                     msg = f"Downloading: {total // (1024 * 1024)} MiB"
                 task(name, 'working', msg, pct)
-    except Exception:
+        if total == 0:
+            raise RuntimeError('Empty download')
+        temp.replace(ISOS / name)
+    finally:
         temp.unlink(missing_ok=True)
-        raise
-    if total == 0:
-        temp.unlink(missing_ok=True); raise RuntimeError('Empty download')
-    temp.replace(ISOS / name)
     event(f'Download complete ({total // (1024 * 1024)} MiB)', name)
     if name.lower().startswith('virtio-win'):
         try:
             auto_extract_driver_pack(ISOS / name)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning('Failed auto-extracting driver pack from %s: %s', name, exc)
     task(name, 'working', 'Download complete, queuing scan...', 100)
     kick_scan(name)
     return name
@@ -1594,7 +1597,7 @@ def validate_driver_fetch_url(url, filename=None):
 def fetch_driver_worker(url, name):
     try:
         fetch_driver_url(url, name)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         task(name, 'error', str(exc)[:300])
         event('Driver download failed: ' + str(exc)[:200], name)
 
@@ -1627,19 +1630,18 @@ def fetch_driver_url(url, filename=None):
                     pct = 0
                     msg = f"Downloading: {total // (1024 * 1024)} MiB"
                 task(name, 'working', msg, pct)
-    except Exception:
+        if total == 0:
+            raise RuntimeError('Empty download')
+        temp.replace(dest)
+    finally:
         temp.unlink(missing_ok=True)
-        raise
-    if total == 0:
-        temp.unlink(missing_ok=True); raise RuntimeError('Empty download')
-    temp.replace(dest)
     event(f'Driver package download complete ({total // (1024 * 1024)} MiB)', name)
     task(name, 'working', 'Extracting drivers...', 100)
     try:
         auto_extract_driver_pack(dest)
         task(name, 'idle', 'Downloaded and extracted')
         event('Driver package downloaded and extracted', name)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         task(name, 'error', f'Downloaded but extraction failed: {str(exc)[:200]}')
         event(f'Driver extraction failed: {str(exc)[:200]}', name)
     if ext == '.iso':
@@ -1794,7 +1796,7 @@ def docker_logs(host=None, tail=100, limit=16000):
 
 def _systemctl(*args):
     try:
-        return subprocess.run(['systemctl',*args],capture_output=True,text=True)
+        return subprocess.run(['systemctl', *args], capture_output=True, text=True, check=False)
     except FileNotFoundError:
         return None
 
@@ -1977,6 +1979,40 @@ class App(BaseHTTPRequestHandler):
     server_version = 'OllyPXE/1.0'
     def version_string(self): return 'OllyPXE'
     def log_message(self, format, *args): pass
+    @property
+    def client_ip(self):
+        peer = self.client_address[0] if self.client_address else '127.0.0.1'
+        forwarded = self.headers.get('X-Forwarded-For')
+        if forwarded and peer in TRUSTED_PROXIES:
+            # Rightmost hop was appended by our trusted proxy; earlier hops are client-controlled.
+            last = forwarded.split(',')[-1].strip()
+            if last:
+                return last
+        return peer
+
+    def body_length(self, cap=4096, allow_empty=False):
+        raw = self.headers.get('Content-Length')
+        if raw is None:
+            if allow_empty:
+                return 0
+            self.send_error(413, 'Missing Content-Length')
+            return None
+        try:
+            length = int(raw)
+        except (ValueError, TypeError):
+            self.send_error(400, 'Invalid Content-Length')
+            return None
+        if length < 0:
+            self.send_error(400, 'Negative Content-Length')
+            return None
+        if length == 0 and not allow_empty:
+            self.send_error(413, 'Empty body not permitted')
+            return None
+        if length > cap:
+            self.send_error(413, 'Request body too large')
+            return None
+        return length
+
     def end_headers(self):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('X-Frame-Options','DENY')
@@ -2002,10 +2038,10 @@ class App(BaseHTTPRequestHandler):
             return True
         self.cookie_auth = False
         target = urlsplit(self.path).path
+        client_ip = self.client_ip
         if browser and target == '/':
-            LOG.debug('Unauthenticated page request from %s for / (showing login)', self.client_address[0])
+            LOG.debug('Unauthenticated page request from %s for / (showing login)', client_ip)
         else:
-            client_ip = self.client_address[0]
             now = time.time()
             with LOCK:
                 last_logged = AUTH_FAIL_LOG.get((client_ip, target), 0)
@@ -2071,7 +2107,7 @@ class App(BaseHTTPRequestHandler):
         path=unquote(urlsplit(self.path).path)
         if path=='/healthz': self.reply(200,'ok\n'); return
         if path=='/boot.ipxe':
-            record_boot(self.client_address[0], 'iPXE menu', stage='ipxe-menu', details='Loaded main menu')
+            record_boot(self.client_ip, 'iPXE menu', stage='ipxe-menu', details='Loaded main menu')
             items=[p for p in profiles() if p.get('enabled')]
             settings=load_settings()
             timeout=max(0, int(settings.get('menu_timeout_ms', 30000)))
@@ -2082,7 +2118,7 @@ class App(BaseHTTPRequestHandler):
                 default_mode = 'mode-1080p'
             default_entry=settings.get('default_entry', 'local').strip() or 'local'
             valid_slugs={p['slug'] for p in items}
-            slug_check = default_entry[4:] if default_entry.startswith('iso-') else default_entry
+            slug_check = default_entry.removeprefix('iso-')
             if default_entry in ('local', 'firmware'):
                 effective_default = default_entry
             elif slug_check in valid_slugs:
@@ -2235,10 +2271,10 @@ class App(BaseHTTPRequestHandler):
             self.reply(200,'\n'.join(lines)); return
         if path.startswith('/boot/') and path.endswith('.ipxe'):
             slug=path[6:-5]; p=next((p for p in profiles() if p['slug']==slug and p.get('enabled')),None)
-            if p: record_boot(self.client_address[0], p.get('name') or p.get('filename') or slug, stage='select', details=f"Profile: {p.get('kind','unknown')}")
+            if p: record_boot(self.client_ip, p.get('name') or p.get('filename') or slug, stage='select', details=f"Profile: {p.get('kind','unknown')}")
             self.reply(200,boot_script(p)) if p else self.send_error(404); return
         if path=='/assets/wimboot':
-            record_boot(self.client_address[0], 'wimboot', stage='transfer', details='Windows PE bootloader')
+            record_boot(self.client_ip, 'wimboot', stage='transfer', details='Windows PE bootloader')
             self.file(ASSETS/'wimboot'); return
         if path=='/assets/dracut-cifs-hook.cpio': self.reply(200, dracut_cifs_hook_cpio(), 'application/x-cpio'); return
         if path=='/assets/logo.png': self.file(Path('/app/assets/logo.png'),'image/png'); return
@@ -2249,7 +2285,7 @@ class App(BaseHTTPRequestHandler):
         if path.startswith('/isos/'):
             name=path[6:];
             if NAME.fullmatch(name) and name.lower().endswith('.iso'):
-                record_boot(self.client_address[0], name, stage='transfer', details='SANBoot ISO image')
+                record_boot(self.client_ip, name, stage='transfer', details='SANBoot ISO image')
                 self.file(ISOS/name)
             else:
                 self.send_error(404)
@@ -2257,7 +2293,7 @@ class App(BaseHTTPRequestHandler):
         if path.startswith('/bootfiles/'):
             parts=path.split('/')
             if len(parts)==4 and NAME.fullmatch(parts[2]) and parts[3] in ('vmlinuz','initrd'):
-                record_boot(self.client_address[0], parts[2], stage='transfer', details=f'kernel/{parts[3]}')
+                record_boot(self.client_ip, parts[2], stage='transfer', details=f'kernel/{parts[3]}')
                 self.file(BOOT/parts[2]/parts[3])
             else:
                 self.send_error(404)
@@ -2268,7 +2304,7 @@ class App(BaseHTTPRequestHandler):
                     and any(p['slug'] == parts[2] and p['kind'] == 'clonezilla-live' and p.get('enabled') for p in profiles())):
                 target = BOOT/parts[2]/parts[3]
                 if target.resolve().is_relative_to(BOOT.resolve()) and not target.is_symlink():
-                    record_boot(self.client_address[0], parts[2], stage='transfer', details='Live filesystem.squashfs')
+                    record_boot(self.client_ip, parts[2], stage='transfer', details='Live filesystem.squashfs')
                     self.file(target); return
             self.send_error(404); return
         if path.startswith('/windows/'):
@@ -2276,10 +2312,10 @@ class App(BaseHTTPRequestHandler):
             if len(parts)>=4 and NAME.fullmatch(parts[2]) and any(p['slug']==parts[2] and p['kind']=='windows' for p in profiles()):
                 leaf='/'.join(parts[3:]).lower()
                 if leaf=='winpeshl.ini':
-                    record_boot(self.client_address[0], parts[2], stage='winpe', details='winpeshl.ini requested')
+                    record_boot(self.client_ip, parts[2], stage='winpe', details='winpeshl.ini requested')
                     self.reply(200,'[LaunchApps]\r\n"cmd.exe","/k X:\\Windows\\System32\\startup.bat"\r\n'); return
                 if leaf=='startup.bat':
-                    record_boot(self.client_address[0], parts[2], stage='winpe', details='startup.bat requested')
+                    record_boot(self.client_ip, parts[2], stage='winpe', details='startup.bat requested')
                     profile=next(p for p in profiles() if p['slug']==parts[2] and p['kind']=='windows')
                     lines=['@echo off','echo [OllyPXE] Initializing Windows PE...','wpeinit']
                     if profile.get('inject_drivers'):
@@ -2328,14 +2364,14 @@ class App(BaseHTTPRequestHandler):
                         'if errorlevel 1 echo [OllyPXE] Windows Setup exited with error & pause']
                     self.reply(200,'\r\n'.join(lines)+'\r\n'); return
                 if leaf in ('boot/bcd','boot/boot.sdi','sources/boot.wim'):
-                    record_boot(self.client_address[0], parts[2], stage='transfer', details=leaf)
+                    record_boot(self.client_ip, parts[2], stage='transfer', details=leaf)
                     self.file(WINDOWS/parts[2]/leaf); return
             self.send_error(404); return
         if path=='/api/status':
             if self.auth():
                 with LOCK:
                     boots_copy = list(RECENT_BOOTS)
-                self.reply(200,json.dumps(dict(isos=iso_names(),library=iso_library(),profiles=profiles(),tasks=TASKS,boots=boots_copy,boot_events=list_boot_events(100),server=service_status(),drivers=driver_package_names(),auth=dict(username=self.user['username'],role=self.user['role'],bootstrap_active=self.user['bootstrap']))),'application/json')
+                self.reply(200,json.dumps({'isos': iso_names(),'library': iso_library(),'profiles': profiles(),'tasks': TASKS,'boots': boots_copy,'boot_events': list_boot_events(100),'server': service_status(),'drivers': driver_package_names(),'auth': {'username': self.user['username'],'role': self.user['role'],'bootstrap_active': self.user['bootstrap']}}),'application/json')
             return
         if path=='/api/boots':
             if self.auth():
@@ -2345,7 +2381,7 @@ class App(BaseHTTPRequestHandler):
             if self.auth(): self.reply(200,json.dumps(load_settings()),'application/json')
             return
         if path=='/api/users':
-            if self.auth() and self.admin(): self.reply(200,json.dumps(dict(users=list_users(),bootstrap_active=self.user['bootstrap'])),'application/json')
+            if self.auth() and self.admin(): self.reply(200,json.dumps({'users': list_users(),'bootstrap_active': self.user['bootstrap']}),'application/json')
             return
         if path=='/api/catalog':
             if self.auth(): self.reply(200,json.dumps(load_catalog()),'application/json')
@@ -2386,32 +2422,70 @@ class App(BaseHTTPRequestHandler):
             self.reply(200,page,'text/html; charset=utf-8'); return
         self.send_error(404)
     def do_POST(self):
-        path=urlsplit(self.path).path
+        path = urlsplit(self.path).path
         if path == '/login':
-            length = int(self.headers.get('Content-Length', '0'))
-            if length <= 0 or length > 4096: self.reply(400, self.login_page('Invalid login request'), 'text/html; charset=utf-8'); return
+            length = self.body_length(4096, allow_empty=False)
+            if length is None: return
+            ip = self.client_ip
+            now = time.time()
+            cutoff = now - LOGIN_RATE_LIMIT_WINDOW
             form = parse_qs(self.rfile.read(length).decode('utf-8', 'replace'), keep_blank_values=True)
-            username, password = form.get('username', [''])[0], form.get('password', [''])[0]
+            username = form.get('username', [''])[0]
+            password = form.get('password', [''])[0]
+            key = (ip, username)
+            with LOCK:
+                stale = [k for k, v in LOGIN_ATTEMPTS.items() if v['time'] < cutoff]
+                for k in stale: LOGIN_ATTEMPTS.pop(k, None)
+                attempt = LOGIN_ATTEMPTS.get(key)
+                if attempt and attempt['count'] >= LOGIN_RATE_LIMIT_MAX and attempt['time'] >= cutoff:
+                    self.send_error(429, 'Too many failed login attempts')
+                    return
             user = authenticate('Basic ' + base64.b64encode((username + ':' + password).encode()).decode())
             if not user:
-                LOG.warning('Authentication failed from %s for /login', self.client_address[0])
-                self.reply(401, self.login_page('Invalid username or password'), 'text/html; charset=utf-8'); return
+                with LOCK:
+                    attempt = LOGIN_ATTEMPTS.get(key)
+                    if attempt and attempt['time'] >= cutoff:
+                        attempt['count'] += 1
+                        attempt['time'] = now
+                    else:
+                        LOGIN_ATTEMPTS[key] = {'count': 1, 'time': now}
+                LOG.warning('Authentication failed from %s for /login', ip)
+                self.reply(401, self.login_page('Invalid username or password'), 'text/html; charset=utf-8')
+                return
+            with LOCK:
+                LOGIN_ATTEMPTS.pop(key, None)
             token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             with LOCK:
                 SESSIONS[token] = {'user': user, 'csrf': csrf, 'expires': time.time() + SESSION_TTL}
-            self.send_response(303); self.send_header('Location', '/'); self.send_header('Set-Cookie', 'olly=' + token + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + str(SESSION_TTL)); self.send_header('Content-Length', '0'); self.end_headers(); return
+            cookie = f'olly={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}'
+            if self.headers.get('X-Forwarded-Proto', '').lower() == 'https':
+                cookie += '; Secure'
+            self.send_response(303)
+            self.send_header('Location', '/')
+            self.send_header('Set-Cookie', cookie)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if path == '/logout':
             if not self.auth(): return
-            length = int(self.headers.get('Content-Length', '0'))
-            if length < 0 or length > 4096: self.send_error(413); return
+            length = self.body_length(4096, allow_empty=True)
+            if length is None: return
             form = parse_qs(self.rfile.read(length).decode('utf-8', 'replace'), keep_blank_values=True) if length else {}
             if not self.csrf(form.get('csrf', [''])[0]): return
             with LOCK: SESSIONS.pop(self.session_token, None)
-            self.send_response(303); self.send_header('Location', '/'); self.send_header('Set-Cookie', 'olly=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); self.send_header('Content-Length', '0'); self.end_headers(); return
+            cookie = 'olly=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'
+            if self.headers.get('X-Forwarded-Proto', '').lower() == 'https':
+                cookie += '; Secure'
+            self.send_response(303)
+            self.send_header('Location', '/')
+            self.send_header('Set-Cookie', cookie)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if path == '/api/account/password':
             if not self.auth() or not self.csrf(): return
-            length = int(self.headers.get('Content-Length', '0'))
-            if length <= 0 or length > 4096: self.send_error(413); return
+            length = self.body_length(4096, allow_empty=False)
+            if length is None: return
             try:
                 body = json.loads(self.rfile.read(length))
                 if body.get('new_password') != body.get('confirm_password'): raise ValueError('New passwords do not match')
@@ -2427,129 +2501,134 @@ class App(BaseHTTPRequestHandler):
             threading.Thread(target=refresh_catalog, daemon=True).start()
             self.reply(200, json.dumps({'ok': True, 'message': 'Catalog refresh started'}), 'application/json')
             return
-        if path=='/api/settings':
-            length=int(self.headers.get('Content-Length','0'))
-            if length<=0 or length>4096: self.send_error(413); return
+        if path == '/api/settings':
+            length = self.body_length(4096, allow_empty=False)
+            if length is None: return
             try:
-                body=json.loads(self.rfile.read(length))
-                if not isinstance(body, dict): raise ValueError('settings must be an object')
-                settings=load_settings()
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict): raise TypeError('settings must be an object')
+                settings = load_settings()
                 for key in DEFAULT_SETTINGS:
                     if key not in body: continue
-                    if key=='mode_timeout_ms':
-                        value=int(body[key])
+                    if key == 'mode_timeout_ms':
+                        value = int(body[key])
                         if not 0 <= value <= 3600000: raise ValueError('mode timeout must be 0-3600000 ms')
-                        settings[key]=value
-                    elif key=='default_mode':
-                        value=str(body[key]).strip()
+                        settings[key] = value
+                    elif key == 'default_mode':
+                        value = str(body[key]).strip()
                         if value not in ('mode-1080p', 'mode-low', 'mode-text'): raise ValueError('default mode must be one of: mode-1080p, mode-low, mode-text')
-                        settings[key]=value
-                    elif key=='menu_timeout_ms':
-                        value=int(body[key])
+                        settings[key] = value
+                    elif key == 'menu_timeout_ms':
+                        value = int(body[key])
                         if not 0 <= value <= 3600000: raise ValueError('menu timeout must be 0-3600000 ms')
-                        settings[key]=value
-                    elif key=='default_entry':
-                        value=str(body[key]).strip()
+                        settings[key] = value
+                    elif key == 'default_entry':
+                        value = str(body[key]).strip()
                         if value and not re.fullmatch(r'[A-Za-z0-9._-]+', value): raise ValueError('default entry must be a valid identifier (e.g. local, firmware, or ISO slug)')
-                        settings[key]=value or 'local'
-                    elif key=='menu_resolution':
-                        value=str(body[key]).strip()
+                        settings[key] = value or 'local'
+                    elif key == 'menu_resolution':
+                        value = str(body[key]).strip()
                         if value and not re.fullmatch(r'\d{3,4}\s*x\s*\d{3,4}', value): raise ValueError('resolution must be WIDTHxHEIGHT, e.g. 1280x1024')
-                        settings[key]=re.sub(r'\s*', '', value)
-                    elif key=='colour_depth':
-                        value=str(body[key]).strip()
+                        settings[key] = re.sub(r'\s*', '', value)
+                    elif key == 'colour_depth':
+                        value = str(body[key]).strip()
                         if value and (not value.isdigit() or not 0 <= int(value) <= 32): raise ValueError('colour depth must be 0-32 bits')
-                        settings[key]=value
+                        settings[key] = value
                     else:
-                        value=str(body[key]).strip()
+                        value = str(body[key]).strip()
                         if value and not re.fullmatch(r'0[xX][0-9a-fA-F]{6}', value): raise ValueError(f'{key} must be a 0xRRGGBB colour')
-                        settings[key]=value
+                        settings[key] = value
                 save_settings(settings)
                 event('Settings updated')
-                self.reply(200,json.dumps(settings),'application/json')
+                self.reply(200, json.dumps(settings), 'application/json')
             except (ValueError, KeyError, TypeError) as exc:
-                self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+                self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
             return
-        if path=='/api/users':
-            length=int(self.headers.get('Content-Length','0'))
-            if length<=0 or length>4096: self.send_error(413); return
+        if path == '/api/users':
+            length = self.body_length(4096, allow_empty=False)
+            if length is None: return
             try:
-                body=json.loads(self.rfile.read(length)); create_user(body.get('username'), body.get('password'), body.get('role', 'user'), self.user['bootstrap']); event('User created', body['username']); self.reply(201,json.dumps({'username':body['username']}),'application/json')
+                body = json.loads(self.rfile.read(length))
+                create_user(body.get('username'), body.get('password'), body.get('role', 'user'), self.user['bootstrap'])
+                event('User created', body['username'])
+                self.reply(201, json.dumps({'username': body['username']}), 'application/json')
             except (ValueError, KeyError) as exc:
-                self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+                self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
             return
-        match=re.fullmatch(r'/api/users/([A-Za-z0-9._-]{3,64})/(password|enabled|delete)', path)
+        match = re.fullmatch(r'/api/users/([A-Za-z0-9._-]{3,64})/(password|enabled|delete)', path)
         if match:
-            username, action=match.groups(); length=int(self.headers.get('Content-Length','0'))
-            if length<0 or length>4096: self.send_error(413); return
+            username, action = match.groups()
+            length = self.body_length(4096, allow_empty=True)
+            if length is None: return
             try:
-                body=json.loads(self.rfile.read(length)) if length else {}
-                if action=='password': change_password(username, body.get('password'))
-                elif action=='enabled':
+                body = json.loads(self.rfile.read(length)) if length else {}
+                if action == 'password': change_password(username, body.get('password'))
+                elif action == 'enabled':
                     if not isinstance(body.get('enabled'), bool): raise ValueError('enabled must be boolean')
                     set_user_enabled(username, body['enabled'])
                 else: delete_user(username)
-                event('Admin user ' + action, username); self.reply(200,json.dumps({'username':username,'action':action}),'application/json')
+                event('Admin user ' + action, username)
+                self.reply(200, json.dumps({'username': username, 'action': action}), 'application/json')
             except (ValueError, KeyError) as exc:
-                self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+                self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
             return
         if path.startswith('/api/service/'):
-            action=path.rsplit('/',1)[1]
-            if action not in ('start','stop','restart'): self.send_error(404); return
-            result=_systemctl('--no-block',action,'olly-pxe')
-            if result is None: self.reply(501,json.dumps({'error':'Service control unavailable (container has no systemd)'}),'application/json')
-            elif result.returncode: self.reply(500,json.dumps({'error':result.stderr[-300:]}),'application/json')
+            action = path.rsplit('/', 1)[1]
+            if action not in ('start', 'stop', 'restart'): self.send_error(404); return
+            result = _systemctl('--no-block', action, 'olly-pxe')
+            if result is None: self.reply(501, json.dumps({'error': 'Service control unavailable (container has no systemd)'}), 'application/json')
+            elif result.returncode: self.reply(500, json.dumps({'error': result.stderr[-300:]}), 'application/json')
             else:
                 event(f'Service {action} requested')
-                self.reply(202,json.dumps({'action':action}),'application/json')
+                self.reply(202, json.dumps({'action': action}), 'application/json')
             return
-        if path=='/api/fetch':
-            length=int(self.headers.get('Content-Length','0'))
-            if length>4096: self.send_error(413); return
+        if path == '/api/fetch':
+            length = self.body_length(4096, allow_empty=False)
+            if length is None: return
             try:
-                body=json.loads(self.rfile.read(length))
-                url=str(body.get('url','')).strip()
-                name=validate_fetch_url(url, body.get('filename') or None)
+                body = json.loads(self.rfile.read(length))
+                url = str(body.get('url', '')).strip()
+                name = validate_fetch_url(url, body.get('filename') or None)
                 with LOCK:
-                    if TASKS.get(name,{}).get('state')=='working': raise ValueError('Fetch or task already running for this ISO')
-                    TASKS[name]={'state':'working','message':'Starting download...','progress':0}
-                threading.Thread(target=fetch_worker,args=(url,name),daemon=True).start()
-                self.reply(202,json.dumps({'filename':name}),'application/json')
-            except (ValueError,KeyError) as exc:
-                event('URL fetch failed: ' + str(exc)[:200]); self.reply(400,json.dumps({'error':str(exc)}),'application/json')
-            except Exception as exc:
-                event('URL fetch failed: ' + str(exc)[:200]); self.reply(502,json.dumps({'error':str(exc)[:200]}),'application/json')
+                    if TASKS.get(name, {}).get('state') == 'working': raise ValueError('Fetch or task already running for this ISO')
+                    TASKS[name] = {'state': 'working', 'message': 'Starting download...', 'progress': 0}
+                threading.Thread(target=fetch_worker, args=(url, name), daemon=True).start()
+                self.reply(202, json.dumps({'filename': name}), 'application/json')
+            except (ValueError, KeyError) as exc:
+                event('URL fetch failed: ' + str(exc)[:200]); self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
+            except Exception as exc:  # noqa: BLE001
+                event('URL fetch failed: ' + str(exc)[:200]); self.reply(502, json.dumps({'error': str(exc)[:200]}), 'application/json')
             return
-        if path=='/api/drivers/fetch':
-            length=int(self.headers.get('Content-Length','0'))
-            if length>4096: self.send_error(413); return
+        if path == '/api/drivers/fetch':
+            length = self.body_length(4096, allow_empty=False)
+            if length is None: return
             try:
-                body=json.loads(self.rfile.read(length))
-                url=str(body.get('url','')).strip()
-                name=validate_driver_fetch_url(url, body.get('filename') or None)
+                body = json.loads(self.rfile.read(length))
+                url = str(body.get('url', '')).strip()
+                name = validate_driver_fetch_url(url, body.get('filename') or None)
                 with LOCK:
-                    if TASKS.get(name,{}).get('state')=='working': raise ValueError('Fetch or task already running for this driver package')
-                    TASKS[name]={'state':'working','message':'Starting download...','progress':0}
-                threading.Thread(target=fetch_driver_worker,args=(url,name),daemon=True).start()
-                self.reply(202,json.dumps({'filename':name}),'application/json')
-            except (ValueError,KeyError) as exc:
-                event('Driver fetch failed: ' + str(exc)[:200]); self.reply(400,json.dumps({'error':str(exc)}),'application/json')
-            except Exception as exc:
-                event('Driver fetch failed: ' + str(exc)[:200]); self.reply(502,json.dumps({'error':str(exc)[:200]}),'application/json')
+                    if TASKS.get(name, {}).get('state') == 'working': raise ValueError('Fetch or task already running for this driver package')
+                    TASKS[name] = {'state': 'working', 'message': 'Starting download...', 'progress': 0}
+                threading.Thread(target=fetch_driver_worker, args=(url, name), daemon=True).start()
+                self.reply(202, json.dumps({'filename': name}), 'application/json')
+            except (ValueError, KeyError) as exc:
+                event('Driver fetch failed: ' + str(exc)[:200]); self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
+            except Exception as exc:  # noqa: BLE001
+                event('Driver fetch failed: ' + str(exc)[:200]); self.reply(502, json.dumps({'error': str(exc)[:200]}), 'application/json')
             return
-        match=re.fullmatch(r'/api/drivers/([A-Za-z0-9._-]{1,200})/delete', path)
+        match = re.fullmatch(r'/api/drivers/([A-Za-z0-9._-]{1,200})/delete', path)
         if match:
             try:
                 delete_driver_package(match.group(1)); event('Driver package deleted', match.group(1))
-                self.reply(200,json.dumps({'deleted':match.group(1)}),'application/json')
+                self.reply(200, json.dumps({'deleted': match.group(1)}), 'application/json')
             except ValueError as exc:
-                self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+                self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
             return
-        if path not in ('/api/import','/api/unimport','/api/toggle','/api/delete','/api/rename','/api/scan'): self.send_error(404); return
-        length=int(self.headers.get('Content-Length','0'))
-        if length>4096: self.send_error(413); return
+        if path not in ('/api/import', '/api/unimport', '/api/toggle', '/api/delete', '/api/rename', '/api/scan'): self.send_error(404); return
+        length = self.body_length(4096, allow_empty=False)
+        if length is None: return
         try:
-            body=json.loads(self.rfile.read(length)); filename=body['filename']
+            body = json.loads(self.rfile.read(length)); filename = body['filename']
             if filename not in iso_names(): raise ValueError('Unknown ISO')
             if path=='/api/import':
                 with LOCK:
@@ -2581,34 +2660,37 @@ class App(BaseHTTPRequestHandler):
             self.reply(400,json.dumps({'error':str(exc)}),'application/json')
     def do_PUT(self):
         if not self.auth() or not self.admin() or not self.csrf(): return
-        path=unquote(urlsplit(self.path).path)
+        path = unquote(urlsplit(self.path).path)
         if path.startswith('/api/drivers/'):
-            name=path[len('/api/drivers/'):]
+            name = path[len('/api/drivers/'):]
             if not name.lower().endswith('.zip') or not NAME.fullmatch(name): self.send_error(400); return
-            length=int(self.headers.get('Content-Length','0'))
-            if length<=0 or length>256*1024*1024: self.send_error(413); return
+            length = self.body_length(256 * 1024 * 1024, allow_empty=False)
+            if length is None: return
             try:
-                stem=upload_driver_zip(name, self.rfile.read(length))
+                stem = upload_driver_zip(name, self.rfile.read(length))
                 event('Driver package uploaded', stem)
-                self.reply(201,json.dumps({'package':stem}),'application/json')
+                self.reply(201, json.dumps({'package': stem}), 'application/json')
             except (ValueError, zipfile.BadZipFile) as exc:
-                self.reply(400,json.dumps({'error':str(exc)}),'application/json')
+                self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
             return
-        name=path[10:] if path.startswith('/api/isos/') else ''
+        name = path[10:] if path.startswith('/api/isos/') else ''
         if not NAME.fullmatch(name) or not name.lower().endswith('.iso'): self.send_error(400); return
-        length=int(self.headers.get('Content-Length','0'))
-        if length<=0 or length>30*1024**3: self.send_error(413); return
-        target=ISOS/name
-        if target.exists(): self.reply(409,'File already exists: '+name); return
-        temp=ISOS/(name+'.uploading')
-        with temp.open('wb') as out:
-            remaining=length
-            while remaining:
-                chunk=self.rfile.read(min(1024*1024,remaining))
-                if not chunk: break
-                out.write(chunk); remaining-=len(chunk)
-        if remaining: temp.unlink(); self.send_error(400,'Incomplete upload'); return
-        temp.replace(target); event('Upload complete', name); kick_scan(name); self.reply(201,json.dumps({'filename':name}),'application/json')
+        length = self.body_length(30 * 1024**3, allow_empty=False)
+        if length is None: return
+        target = ISOS / name
+        if target.exists(): self.reply(409, 'File already exists: ' + name); return
+        temp = ISOS / (name + '.uploading')
+        try:
+            with temp.open('wb') as out:
+                remaining = length
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk: break
+                    out.write(chunk); remaining -= len(chunk)
+            if remaining: self.send_error(400, 'Incomplete upload'); return
+            temp.replace(target); event('Upload complete', name); kick_scan(name); self.reply(201, json.dumps({'filename': name}), 'application/json')
+        finally:
+            temp.unlink(missing_ok=True)
 
 if __name__=='__main__':
     ROOT.mkdir(parents=True,exist_ok=True); ISOS.mkdir(parents=True,exist_ok=True)

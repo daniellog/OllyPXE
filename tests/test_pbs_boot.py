@@ -4,11 +4,11 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import urlopen
-import urllib.request
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -20,14 +20,14 @@ import olly_pxe as pxe
 class BootTests(unittest.TestCase):
     def test_pbs_native_and_legacy_profiles(self):
         for kind in ('pbs-native', 'pbs-iscsi', 'pve-native'):
-            script = pxe.boot_script(dict(kind=kind, slug='pbs', filename='pbs.iso'))
+            script = pxe.boot_script({'kind': kind, 'slug': 'pbs', 'filename': 'pbs.iso'})
             self.assertIn('initrd=initrd.magic', script)
             self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/isos/pbs.iso /proxmox.iso || goto failed', script)
             self.assertNotIn('iscsi:', script)
             self.assertLess(script.index('/bootfiles/pbs/initrd'), script.index('/isos/pbs.iso'))
 
     def test_dracut_cifs_boot_script(self):
-        profile = dict(kind='dracut-cifs', slug='bazzite', filename='bazzite.iso', volume='Bazzite-Live')
+        profile = {'kind': 'dracut-cifs', 'slug': 'bazzite', 'filename': 'bazzite.iso', 'volume': 'Bazzite-Live'}
         script = pxe.boot_script(profile)
         self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/bazzite/vmlinuz root=live:CDLABEL=Bazzite-Live rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{pxe.HOST}/raw-isos/bazzite.iso enforcing=0 quiet || goto failed', script)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/bazzite/initrd || goto failed', script)
@@ -51,7 +51,7 @@ class BootTests(unittest.TestCase):
             root = Path(directory)
             (root/'cz').mkdir()
             (root/'cz'/'filesystem.squashfs').write_bytes(b'payload')
-            profile = dict(slug='cz', kind='clonezilla-live', enabled=True)
+            profile = {'slug': 'cz', 'kind': 'clonezilla-live', 'enabled': True}
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             with patch.object(pxe, 'BOOT', root), patch.object(pxe, 'profiles', return_value=[profile]):
@@ -73,7 +73,7 @@ class BootTests(unittest.TestCase):
             isos = Path(directory)
             (isos/'x.iso').write_bytes(b'x')
             (isos/'y.iso').write_bytes(b'y')
-            imported = dict(kind='generic-iso', slug='x', filename='x.iso', title='x', enabled=True)
+            imported = {'kind': 'generic-iso', 'slug': 'x', 'filename': 'x.iso', 'title': 'x', 'enabled': True}
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'profiles', return_value=[imported]), patch.object(pxe, 'iso_names', return_value=['x.iso', 'y.iso']), patch.object(pxe, 'metadata', return_value={}), patch.object(pxe, 'kick_scan'), patch.object(pxe.App, 'auth', return_value=True):
@@ -112,7 +112,7 @@ class BootTests(unittest.TestCase):
 
     def test_windows_driver_injection_startup_bat(self):
         def fetch(inject):
-            profile = dict(kind='windows', slug='win', filename='win.iso', title='Win', enabled=True)
+            profile = {'kind': 'windows', 'slug': 'win', 'filename': 'win.iso', 'title': 'Win', 'enabled': True}
             if inject: profile['inject_drivers'] = True
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -130,7 +130,9 @@ class BootTests(unittest.TestCase):
         self.assertNotIn('drvload', fetch(False))
 
     def test_driver_upload_and_delete(self):
-        import io, zipfile, tempfile
+        import io
+        import tempfile
+        import zipfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as directory:
             drivers = Path(directory)
@@ -154,7 +156,9 @@ class BootTests(unittest.TestCase):
                     server.shutdown(); thread.join(); server.server_close()
 
     def test_driver_upload_validation_rejects_unsafe_and_missing_inf(self):
-        import io, zipfile, tempfile
+        import io
+        import tempfile
+        import zipfile
         from pathlib import Path
         from urllib.error import HTTPError
         with tempfile.TemporaryDirectory() as directory:
@@ -289,7 +293,7 @@ class BootTests(unittest.TestCase):
             server.shutdown(); thread.join(); server.server_close()
 
     def test_menu_timeout_and_rendered_javascript(self):
-        profile = dict(kind='pbs-native', slug='pbs', filename='pbs.iso', title='PBS', enabled=True)
+        profile = {'kind': 'pbs-native', 'slug': 'pbs', 'filename': 'pbs.iso', 'title': 'PBS', 'enabled': True}
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         with patch.object(pxe, 'profiles', return_value=[profile]), patch.object(pxe, 'iso_names', return_value=[]), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'SETTINGS', __import__('pathlib').Path(__import__('tempfile').mkdtemp()) / 'settings.json'):
@@ -339,7 +343,7 @@ class BootTests(unittest.TestCase):
                     disabled = urlopen(base + '/boot.ipxe').read().decode()
                 self.assertNotIn('item iso-pbs', disabled)
                 page = urlopen(base + '/').read().decode()
-                with patch.object(pxe, 'metadata', return_value={'pbs.iso': dict(adapter='pbs-native', injection_state='required', evidence=['<script>bad</script>'])}):
+                with patch.object(pxe, 'metadata', return_value={'pbs.iso': {'adapter': 'pbs-native', 'injection_state': 'required', 'evidence': ['<script>bad</script>']}}):
                     cell = pxe.boot_cell('pbs.iso', profile)
                 self.assertIn('<table class="boot-method">', cell)
                 self.assertIn('<th scope="row">Evidence</th>', cell)
@@ -355,7 +359,7 @@ class BootTests(unittest.TestCase):
                 server.server_close()
 
     def test_custom_settings_in_ipxe_menu(self):
-        profile = dict(kind='pbs-native', slug='pbs', filename='pbs.iso', title='PBS', enabled=True)
+        profile = {'kind': 'pbs-native', 'slug': 'pbs', 'filename': 'pbs.iso', 'title': 'PBS', 'enabled': True}
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         custom_settings = {
@@ -385,7 +389,7 @@ class BootTests(unittest.TestCase):
                 server.server_close()
 
     def test_boot_events_logging_and_api(self):
-        profile = dict(kind='pbs-native', slug='pbs', filename='pbs.iso', title='PBS', enabled=True)
+        profile = {'kind': 'pbs-native', 'slug': 'pbs', 'filename': 'pbs.iso', 'title': 'PBS', 'enabled': True}
         def mock_auth(self_handler, browser=False):
             self_handler.user = {'username': 'admin', 'role': 'admin', 'bootstrap': False}
             return True
