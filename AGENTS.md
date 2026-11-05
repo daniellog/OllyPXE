@@ -155,4 +155,5 @@ The project enforces zero-external-pip dependencies at runtime, but uses standar
 | **Bazzite Deck / AMD** | `dracut-cifs` | Verified | Verified Dracut CIFS live boot adapter. |
 | **Debian 13.7.0 Netinst** | `debian-installer` | Verified | Verified netinst kernel/initrd boot to installer menu. |
 | **Windows 11 (25H2 x64)** | `windows` (wimboot) | Verified | Wimboot with VirtIO driver injection (`netkvm`, `vioscsi`, `viostor`). `startup.bat` uses `find` for IPv4 carrier detection and mounts `\\192.0.2.53\isos` to `Z:` automatically, launching Windows Setup GUI unattended. |
+| **CachyOS Desktop Linux (260809)** | `archiso` | Verified | Verified HTTP boot with `BOOTIF=01-${netX/mac:hexhyp}` for interface DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP and launching KDE Plasma session. |
 
