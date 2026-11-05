@@ -148,8 +148,8 @@ The project enforces zero-external-pip dependencies at runtime, but uses standar
 
 | Operating System / Image | Adapter | Status | Verification Notes |
 | :--- | :--- | :--- | :--- |
-| **Ubuntu Desktop 24.04.4 LTS** | `casper-cifs` | Verified | Verified boot via iPXE Casper CIFS loopback. |
-| **Ubuntu Server 24.04.5 LTS** | `subiquity` | Verified | Verified live installer netboot with cloud-init / Subiquity. |
+| **Ubuntu Desktop 24.04.4 LTS** | `linux-casper` (casper-cifs) | Verified | Verified boot via iPXE Casper CIFS loopback hook. |
+| **Ubuntu Server 24.04.5 LTS** | `linux-casper` (casper-cifs) | Verified | Verified live installer netboot with dynamic CIFS ISO loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion and launching Subiquity interactive installer. |
 | **Linux Mint 22.3 Cinnamon** | `casper-cifs` | Verified | Verified Casper CIFS loopback boot to live desktop. |
 | **Fedora Workstation 44** | `dracut-cifs` | Verified | Extended layout parser to support `boot/x86_64/loader/{linux,initrd}` and `liveos/squashfs.img`. |
 | **Bazzite Deck / AMD** | `dracut-cifs` | Verified | Verified Dracut CIFS live boot adapter. |
