@@ -1444,10 +1444,13 @@ def import_iso(filename, inject_drivers=False):
         items = metadata(); items[filename] = meta; save_metadata(items)
     return profile
 
-def task(filename, state, message, progress=0):
-    LOG.info('%s: [%s%%] %s',filename,progress,message)
+def task(filename, state, message, progress=0, debug=False):
+    if debug or message.startswith('Downloading:'):
+        LOG.debug('%s: [%s%%] %s', filename, progress, message)
+    else:
+        LOG.info('%s: [%s%%] %s', filename, progress, message)
     with LOCK:
-        TASKS[filename]={'state':state,'message':message,'progress':progress}
+        TASKS[filename] = {'state': state, 'message': message, 'progress': progress}
 
 def import_worker(filename, inject_drivers=False):
     try:

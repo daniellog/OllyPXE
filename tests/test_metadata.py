@@ -599,6 +599,18 @@ class FetchUrlTests(unittest.TestCase):
             pxe.kick_scan('test.iso', force=True)
             mock_thread.assert_called_once_with(target=pxe.scan_worker, args=('test.iso',), daemon=True)
 
+    def test_task_download_logging_level(self):
+        with mock.patch.object(pxe.LOG, 'debug') as mock_debug, mock.patch.object(pxe.LOG, 'info') as mock_info:
+            pxe.task('test.iso', 'working', 'Downloading: 10 / 100 MiB (10%)', 10)
+            mock_debug.assert_called_once()
+            mock_info.assert_not_called()
+
+            mock_debug.reset_mock()
+            mock_info.reset_mock()
+            pxe.task('test.iso', 'working', 'Inspecting ISO layout...', 5)
+            mock_info.assert_called_once()
+            mock_debug.assert_not_called()
+
     def test_fetch_rejects_bad_urls(self):
         for url in ('file:///tmp/x.iso', 'ftp://host/x.iso', 'http://host/notiso', ''):
             with self.subTest(url=url), mock.patch.object(pxe, 'iso_names', return_value=[]), self.assertRaises(ValueError):
