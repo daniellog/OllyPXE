@@ -156,4 +156,6 @@ The project enforces zero-external-pip dependencies at runtime, but uses standar
 | **Debian 13.7.0 Netinst** | `debian-installer` | Verified | Verified boot via loop hook CPIO injection (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`). Preserves merged `/usr`, auto-mounts ISO to `/cdrom`, passes `cdrom-detect`, configures DHCP, and reaches installer hostname setup. |
 | **Windows 11 (25H2 x64)** | `windows` (wimboot) | Verified | Wimboot with VirtIO driver injection (`netkvm`, `vioscsi`, `viostor`). `startup.bat` uses `find` for IPv4 carrier detection and mounts `\\192.0.2.53\isos` to `Z:` automatically, launching Windows Setup GUI unattended. |
 | **CachyOS Desktop Linux (260809)** | `archiso` | Verified | Verified HTTP boot with `BOOTIF=01-${netX/mac:hexhyp}` for interface DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP and launching KDE Plasma session. |
+| **Proxmox VE 9.2-1** | `pve-native` | Verified | Verified native initrd ISO boot to PVE GUI installer. Requires >= 8192MB VM RAM under UEFI to avoid EFI out-of-resources allocation failure. |
+| **Clonezilla Live 3.3.1-35** | `clonezilla-live` | Verified | Verified HTTP fetch of vmlinuz and initrd with toram parameter, reaching NCHC curses backup/restore menu. |
 
