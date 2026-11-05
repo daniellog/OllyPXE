@@ -30,13 +30,45 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-SCAN_VERSION = 6
-SCAN_LOCK = threading.Lock()
-INSPECT_BYTES = 512 * 1024 * 1024
-WIM_MAGIC = b'MSWIM\0\0\0'
-WIM_XML_CAP = 768 * 1024 * 1024
-WIM_XML_MAX = 4 * 1024 * 1024
-ARCH_NAMES = {'9': 'amd64', '0': 'x86', '5': 'arm', '12': 'arm64', '6': 'ia64'}
+import ollypxe.web as web
+from ollypxe.util import bounded_run, profile_category, safe_member
+from ollypxe.adapters import boot_script, dracut_cifs_hook_cpio
+from ollypxe.detector import (
+    ARCH_NAMES,
+    INSPECT_BYTES,
+    ISO_SECTOR,
+    SCAN_LOCK,
+    SCAN_VERSION,
+    WIM_MAGIC,
+    WIM_XML_CAP,
+    WIM_XML_MAX,
+    _bazzite_release,
+    _int_or_none,
+    _is_bazzite,
+    _os_release,
+    _parse_windows_xml,
+    _readn,
+    _shell_vals,
+    _skip,
+    _volume_identity,
+    _wim_reshdr,
+    _wim_xml_text,
+    _xml_tag,
+    apply_boot_record,
+    clonezilla_args,
+    detect_iso,
+    detect_meta,
+    el_torito,
+    filename_hint,
+    initrd_scripts,
+    inspect_iso,
+    iso_read,
+    iso_scan,
+    media_capability,
+    volume_label,
+    wim_info,
+    windows_image_meta,
+)
 
 DEFAULT_CATALOG = [
     {'name': 'Ubuntu Desktop 24.04.4 LTS', 'category': 'os', 'desc': 'Canonical Ubuntu Desktop 64-bit installer with GNOME desktop.', 'filename': 'ubuntu-24.04-desktop-amd64.iso', 'url': 'https://releases.ubuntu.com/24.04/ubuntu-24.04.4-desktop-amd64.iso'},
@@ -64,57 +96,6 @@ DEFAULT_DRIVER_CATALOG = [
         'category': 'virtio',
     },
 ]
-
-def profile_category(profile):
-    if profile.get('category') in ('utility', 'os'):
-        return profile['category']
-    kind = profile.get('kind', '')
-    if kind == 'clonezilla-live':
-        return 'utility'
-    slug = (profile.get('slug') or '').lower()
-    fn = (profile.get('filename') or '').lower()
-    title = (profile.get('title') or '').lower()
-    combined = f'{slug} {fn} {title}'
-    for word in ('clonezilla', 'gparted', 'dban', 'hiren', 'rescue', 'memtest', 'bootcd', 'utility', 'wipe'):
-        if word in combined:
-            return 'utility'
-    return 'os'
-
-
-def bounded_run(args, limit, timeout=30, prefix=False):
-    with subprocess.Popen(['prlimit', '--as=805306368', '--cpu=30', '--', *args],
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        output = bytearray()
-        deadline = time.monotonic() + timeout
-        with selectors.DefaultSelector() as selector:
-            selector.register(proc.stdout, selectors.EVENT_READ)
-            try:
-                while True:
-                    if time.monotonic() >= deadline:
-                        raise ValueError('Inspection time limit')
-                    if not selector.select(min(0.2, max(0, deadline - time.monotonic()))):
-                        continue
-                    chunk = os.read(proc.stdout.fileno(), 65536)
-                    if not chunk:
-                        break
-                    if len(output) + len(chunk) > limit:
-                        if prefix:
-                            output.extend(chunk[:limit-len(output)])
-                            proc.kill(); proc.wait()
-                            return bytes(output)
-                        raise ValueError('Inspection output size limit')
-                    output.extend(chunk)
-                if proc.wait(timeout=max(0.01, deadline - time.monotonic())):
-                    raise ValueError('Inspection tool failed or resource limit')
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait()
-        return bytes(output)
-
-
-def safe_member(name):
-    return bool(name) and not name.startswith(('/', '-')) and '\\' not in name and all(p not in ('', '..') for p in name.split('/')) and '\x00' not in name
 
 
 DOS_DEVICE_NAMES = frozenset({
@@ -148,105 +129,6 @@ def safe_driver_path(rel):
             return False
     leaf_ext = Path(parts[-1]).suffix.lower()
     return leaf_ext in DRIVER_ALLOWED_EXTS
-
-
-def initrd_scripts(data):
-    scripts, count, total, layers = {}, 0, 0, 0
-    deadline = time.monotonic() + 45
-    while data:
-        if time.monotonic() > deadline:
-            raise ValueError('Initrd time limit')
-        data = data.lstrip(b'\0')
-        if not data:
-            break
-        if not data.startswith((b'070701', b'070702')):
-            formats = ((b'\x1f\x8b', 'gzip'), (b'\xfd7zXZ\x00', 'xz'), (b'BZh', 'bzip2'), (b'\x28\xb5\x2f\xfd', 'zstd'))
-            fmt = next((f for magic, f in formats if data.startswith(magic)), None)
-            layers += 1
-            if not fmt or layers > 4:
-                raise ValueError('Unsupported initrd compression or nesting')
-            with tempfile.NamedTemporaryFile() as tmp:
-                tmp.write(data); tmp.flush()
-                data = bounded_run(['7z', 'x', '-so', '-t'+fmt, tmp.name], INSPECT_BYTES - total, min(30, max(0.01, deadline-time.monotonic())), prefix=True)
-            total += len(data)
-            continue
-        pos = 0
-        while data[pos:pos+6] in (b'070701', b'070702'):
-            count += 1
-            if count > 20000 or time.monotonic() > deadline:
-                raise ValueError('Initrd member/time limit')
-            header = data[pos:pos+110]
-            if len(header) != 110:
-                raise ValueError('Truncated cpio header')
-            fields = [int(header[i:i+8], 16) for i in range(6, 110, 8)]
-            mode, nlink, size, namesize = fields[1], fields[4], fields[6], fields[11]
-            if not 1 <= namesize <= 4096:
-                raise ValueError('Invalid cpio name size')
-            start = pos + 110
-            rawname = data[start:start+namesize]
-            if len(rawname) != namesize or not rawname.endswith(b'\0'):
-                raise ValueError('Invalid cpio name')
-            name = rawname[:-1].decode('utf-8', 'strict')
-            start = (start + namesize + 3) & ~3
-            end = start + size
-            if end > len(data):
-                if total >= INSPECT_BYTES:
-                    return scripts
-                raise ValueError('Truncated cpio member')
-            pos = (end + 3) & ~3
-            if name == 'TRAILER!!!':
-                break
-            if not safe_member(name):
-                raise ValueError('Unsafe initrd member path')
-            name = name.removeprefix('./')
-            if stat.S_ISREG(mode) and nlink == 1 and (name in ('init', 'usr/bin/live-boot') or name.startswith(('scripts/', 'etc/init.d/', 'lib/live/boot/', 'usr/lib/live/boot/'))):
-                if size > 256 * 1024 or len(scripts) >= 128:
-                    raise ValueError('Initrd script size/count limit')
-                text = data[start:end]
-                if b'\0' not in text:
-                    if name in scripts:
-                        raise ValueError('Duplicate initrd script')
-                    scripts[name] = text.decode('utf-8', 'replace')
-        data = data[pos:]
-    return scripts
-
-
-def media_capability(paths, read, scripts, notes):
-    evidence = []
-    embedded = http = False
-    for name, text in scripts.items():
-        code = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
-        for variable in re.findall(r'^\s*(\w+)=[\"\']/proxmox\.iso[\"\']\s*$', code, re.MULTILINE):
-            if len(re.findall(r'\b' + re.escape(variable) + r'=', code)) == 1:
-                code = re.sub(r'\$\{' + re.escape(variable) + r'\}|\$' + re.escape(variable) + r'\b', '/proxmox.iso', code)
-        if re.search(r'\[\s+-[efs]\s+[\"\']?/proxmox\.iso[\"\']?\s*\]', code) and re.search(r'\bmount\b[^\n]*\s[\"\']?/proxmox\.iso(?:[\"\']?\s|$)', code):
-            embedded = True
-            evidence.append(name + ': file test and mount of /proxmox.iso')
-        if name == 'scripts/casper' and re.search(r'iso-url=\*(?:\.iso)?\)', code) and 'URL="${x#iso-url=}"' in code and re.search(r'\bwget\s+"\$\{URL\}"\s+-O\s+"\$\{target\}"', code) and re.search(r'\bmount\s+-o\s+ro\s+"\$\{target\}"', code):
-            http = True
-            evidence.append(name + ': iso-url argument parser, URL downloader and ISO mount')
-    live = {name.rsplit('/', 1)[-1]: '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#')) for name, text in scripts.items() if name.startswith(('lib/live/boot/', 'usr/lib/live/boot/'))}
-    if ('. /usr/bin/live-boot' in scripts.get('scripts/live', '')
-            and '/lib/live/boot/????-*' in scripts.get('usr/bin/live-boot', '')
-            and 'fetch=*)' in live.get('9990-cmdline-old', '')
-            and 'FETCH="${_PARAMETER#fetch=}"' in live.get('9990-cmdline-old', '')
-            and all(token in live.get('9990-mount-http.sh', '') for token in ('for webfile in HTTPFS FTPFS FETCH', 'iso|squashfs|tgz|tar)', 'dest="${mountpoint}/${LIVE_MEDIA_PATH}"', 'wget "${url}" -O "${dest}/$(basename ${url})"'))
-            and all(token in live.get('9990-netboot.sh', '') for token in ('"${FETCH}"', 'do_httpmount'))
-            and all(token in live.get('9990-main.sh', '') for token in ('"${FETCH}"', 'do_netmount'))):
-        http = True
-        evidence.append('Debian live-boot: fetch= parser, main/netboot HTTP handoff, wget squashfs into live media directory')
-    configs = [p for p in paths if p.endswith(('.cfg', '.conf')) and p.startswith(('boot/', 'isolinux/', 'syslinux/', 'efi/'))][:8]
-    for name in configs:
-        text = read(paths[name]) or ''
-        lines = [line.strip()[:240] for line in text.splitlines() if re.match(r'\s*(linux|linuxefi|append|initrd|initrdefi)\s', line, re.IGNORECASE)]
-        evidence.extend(name + ': ' + line for line in lines[:3])
-    state = 'undetermined'
-    if embedded and not http: state = 'required'
-    if http and not embedded: state = 'not-required'
-    return {'injection_state': state, 'injection': {'required': True, 'not-required': False}.get(state),
-                'capability_confidence': 'medium' if state != 'undetermined' else 'low',
-                'evidence': evidence[:32], 'inspection_notes': notes,
-                'rationale': 'Static handoff pattern; not proof of bootability. Required means required by detected embedded-media route.' if state != 'undetermined' else 'No unambiguous supported handoff established; missing evidence is not evidence that injection is unnecessary.'}
 
 
 ROOT = Path(os.getenv('OLLY_PXE_ROOT', '/var/lib/olly-pxe'))
@@ -694,471 +576,6 @@ def iso_library():
     meta=metadata()
     return [{'filename': name,'size': (ISOS/name).stat().st_size,'profile': imported.get(name),'meta': meta.get(name)} for name in iso_names()]
 
-def iso_scan(iso):
-    listing = bounded_run(['7z','l','-slt',str(iso)], 8 * 1024 * 1024).decode('utf-8', 'replace')
-    paths, header, sizes, seen, current = {}, {}, {}, False, None
-    for line in listing.splitlines():
-        if line.startswith('Path = '):
-            p = line[7:].strip().replace('\\','/')
-            current = None
-            if not seen:
-                seen = True; header['path'] = p
-            else:
-                current = p.lower().lstrip('/')
-                paths[current] = p
-        elif line.startswith('Size = ') and current:
-            try: sizes[current] = int(line[7:].strip())
-            except ValueError: pass
-        elif line.startswith('Volume: '): header['volume'] = line[8:].strip()
-        elif line.startswith('VolumeId: '): header.setdefault('volume', line[10:].strip())
-        elif line.startswith('Comment = '): header['comment'] = line[10:].strip()
-        elif line.startswith('Type = '): header['type'] = line[7:].strip()
-        elif line.startswith('ImplementationId: '): header['implementation_id'] = line[18:].strip()
-        elif line.startswith('ApplicationId: '): header['application_id'] = line[15:].strip()
-    header['sizes'] = sizes
-    if not header.get('volume'):
-        header['volume'] = volume_label(iso)
-    return paths, header
-
-def iso_read(iso, internal):
-    if not safe_member(internal): return None
-    try:
-        return bounded_run(['7z','x','-so','-spd',str(iso),internal], 256 * 1024).decode('utf-8', 'replace')
-    except (ValueError, OSError):
-        return None
-
-def _shell_vals(text):
-    return {k: v for k, v in re.findall(r"^(\w+)=['\"]?([^'\"\r\n]*)['\"]?$", text, re.MULTILINE)}
-
-
-def _wim_reshdr(data, off):
-    size = int.from_bytes(data[off:off + 7], 'little')
-    flags = data[off + 7]
-    offset = struct.unpack('<Q', data[off + 8:off + 16])[0]
-    usize = struct.unpack('<Q', data[off + 16:off + 24])[0]
-    return size, flags, offset, usize
-
-
-def _readn(stream, n, deadline):
-    out = bytearray()
-    while len(out) < n:
-        if time.monotonic() > deadline:
-            raise ValueError('WIM stream time limit')
-        chunk = stream.read(min(65536, n - len(out)))
-        if not chunk:
-            break
-        out.extend(chunk)
-    return bytes(out)
-
-
-def _skip(stream, n, deadline):
-    while n > 0:
-        if time.monotonic() > deadline:
-            raise ValueError('WIM stream time limit')
-        chunk = stream.read(min(1024 * 1024, n))
-        if not chunk:
-            break
-        n -= len(chunk)
-
-
-def _wim_xml_text(raw):
-    if raw.startswith(b'\xff\xfe'):
-        return raw[2:].decode('utf-16-le', 'replace')
-    if raw.startswith(b'\xef\xbb\xbf'):
-        return raw[3:].decode('utf-8', 'replace')
-    if raw.startswith(b'<\x00'):
-        return raw.decode('utf-16-le', 'replace')
-    return raw.decode('utf-8', 'replace')
-
-
-def wim_info(iso, member, cap=WIM_XML_CAP, timeout=90):
-    """Bounded read of a WIM member's header and XML data, without extracting it."""
-    proc = subprocess.Popen(['7z', 'x', '-so', '-spd', str(iso), member],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    deadline = time.monotonic() + timeout
-    try:
-        header = _readn(proc.stdout, 208, deadline)
-        if len(header) < 208 or header[:8] != WIM_MAGIC:
-            return None, None
-        info = {'images': int.from_bytes(header[0x2c:0x30], 'little'),
-                    'wim_version': int.from_bytes(header[0x0c:0x10], 'little')}
-        _size, _flags, offset, usize = _wim_reshdr(header, 0x48)
-        info['xml_offset'], info['xml_size'] = offset, usize
-        if not (0 < usize <= WIM_XML_MAX) or offset + usize > cap:
-            return None, info
-        _skip(proc.stdout, max(0, offset - 208), deadline)
-        return _wim_xml_text(_readn(proc.stdout, usize, deadline)), info
-    except (ValueError, OSError, subprocess.SubprocessError):
-        return None, None
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-
-
-def _int_or_none(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _xml_tag(xml, tag):
-    m = re.search(r'<' + tag + r'\b[^>]*>\s*([^<]*?)\s*</' + tag + r'>', xml)
-    return m.group(1).strip() if m else None
-
-
-def _parse_windows_xml(xml):
-    arch = _xml_tag(xml, 'ARCH')
-    return {
-        'major': _int_or_none(_xml_tag(xml, 'MAJOR')),
-        'minor': _int_or_none(_xml_tag(xml, 'MINOR')),
-        'build': _int_or_none(_xml_tag(xml, 'BUILD')),
-        'spbuild': _int_or_none(_xml_tag(xml, 'SPBUILD')),
-        'arch': ARCH_NAMES.get(arch, arch),
-        'edition_id': _xml_tag(xml, 'EDITIONID'),
-        'install_type': _xml_tag(xml, 'INSTALLATIONTYPE'),
-    }
-
-
-def windows_image_meta(iso, paths):
-    info = {}
-    notes = []
-    boot = 'sources/boot.wim' if 'sources/boot.wim' in paths else None
-    inst = next((p for p in ('sources/install.wim', 'sources/install.esd') if p in paths), None)
-    if boot:
-        xml, hi = wim_info(iso, paths[boot])
-        if xml:
-            w = _parse_windows_xml(xml)
-            info.update(major=w['major'], minor=w['minor'], build=w['build'],
-                        spbuild=w['spbuild'], arch=w['arch'], build_source='boot.wim XML')
-        elif hi:
-            notes.append(f"boot.wim XML not read (offset {hi['xml_offset']}, size {hi['xml_size']})")
-    if inst:
-        _, hi = wim_info(iso, paths[inst], cap=208)
-        if hi and hi.get('images'):
-            info['editions'] = hi['images']
-            info['editions_source'] = inst + ' header'
-        notes.append(inst + ' XML beyond scan budget; edition names and client/server type not read')
-    if notes:
-        info['notes'] = notes
-    return info
-
-
-def filename_hint(name):
-    hint = {}
-    if not name:
-        return hint
-    base = name.lower()
-    m = re.search(r'(?:^|[^0-9])(\d{2})h(\d)(?:[^0-9]|$)', base)
-    if m:
-        hint['release'] = f"{m.group(1)}H{m.group(2)}"
-    fam = re.search(r'\bwin(?:dows)?[ _.-]*(11|10|7|8\.1|8)(?![0-9])', base)
-    if fam:
-        hint['family'] = {'11': 'Windows 11', '10': 'Windows 10', '7': 'Windows 7', '8.1': 'Windows 8.1', '8': 'Windows 8'}[fam.group(1)]
-    return hint
-
-
-def _os_release(text):
-    vals = {}
-    for line in (text or '').splitlines():
-        line = line.strip()
-        if not line or line.startswith('#') or '=' not in line:
-            continue
-        k, v = line.split('=', 1)
-        vals[k] = v.strip().strip('"').strip("'")
-    return vals
-
-
-def _is_bazzite(*texts):
-    return any('bazzite' in (t or '').lower() for t in texts)
-
-
-def _bazzite_release(version):
-    if version and version not in ('unknown',):
-        if re.fullmatch(r'\d+(\.\d+)*', version):
-            return version
-        if not any(w in version.lower() for w in ('rolling', 'rawhide', 'latest', 'stable', 'devel', 'unknown')):
-            return version
-    return 'rolling release'
-
-def clonezilla_args(paths, read):
-    name = paths.get('syslinux/isolinux.cfg')
-    if not name:
-        return None
-    text = read(name) or ''
-    blocks = re.split(r'(?im)^label\s+', text)[1:]
-    kms = [block for block in blocks if block.splitlines()[0].strip() == 'Clonezilla live KMS']
-    for block in kms or blocks:
-        if not kms and not re.search(r'(?im)^\s*MENU DEFAULT\s*$', block):
-            continue
-        if not re.search(r'(?im)^\s*kernel /live/vmlinuz\s*$', block):
-            return None
-        match = re.search(r'(?im)^\s*append ([^\r\n]+)', block)
-        args = match.group(1).strip() if match else ''
-        if len(args) > 4096 or re.search(r'[$`;&|<>\\\\\x00-\x1f]', args):
-            return None
-        try:
-            tokens = shlex.split(args)
-        except ValueError:
-            return None
-        required = ('initrd=/live/initrd.img', 'boot=live', 'noswap', 'ocs_live_run=ocs-live-general', 'ocs_live_batch=no', 'ocs_live_extra_param=')
-        if not all(tokens.count(token) == 1 for token in required):
-            return None
-        if any(token.startswith(('fetch=', 'httpfs=', 'netboot=', 'ocs_prerun', 'ocs_postrun')) for token in tokens):
-            return None
-        return re.sub(r'(^|\s)initrd=/live/initrd.img(?=\s|$)', '', args).strip()
-    return None
-
-
-def _volume_identity(label):
-    match = re.match(r'^alpine-\w+\s+(\d+(?:\.\d+)+)', label, re.IGNORECASE)
-    if match: return 'Alpine Linux', match.group(1)
-    match = re.match(r'^ARCH[_-]?(\d{6})$', label, re.IGNORECASE)
-    if match: return 'Arch Linux', match.group(1)
-    match = re.match(r'^Debian\s+(\d+(?:\.\d+)+)', label, re.IGNORECASE)
-    if match: return 'Debian', match.group(1)
-    match = re.match(r'^Fedora-(?:WS|Workstation|Server|Silverblue|Kinoite)-Live-(\d+)', label, re.IGNORECASE)
-    if match: return 'Fedora', match.group(1)
-    if re.match(r'^(?:CorePure64|CorePlus|TinyCore|Core)\b', label, re.IGNORECASE): return 'Tiny Core Linux', None
-    return None
-
-
-def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, filename=None):
-    meta = {'os': 'unknown', 'version': 'unknown', 'codename': None, 'source': 'none',
-                'confidence': 'none', 'adapter': 'unsupported', 'injection': None, 'arch': None, 'scan_version': SCAN_VERSION}
-    has_dracut_boot = (
-        ('images/pxeboot/vmlinuz' in paths and 'images/pxeboot/initrd.img' in paths) or
-        ('boot/x86_64/loader/linux' in paths and 'boot/x86_64/loader/initrd' in paths)
-    )
-    if 'sources/boot.wim' in paths and 'setup.exe' in paths:
-        meta['adapter'] = 'windows'
-    elif all(k in paths for k in ('boot/linux26', 'boot/initrd.img', 'pbs-installer.squashfs')):
-        meta['adapter'] = 'pbs-native'
-    elif all(k in paths for k in ('boot/linux26', 'boot/initrd.img', 'pve-installer.squashfs', 'pve-base.squashfs')):
-        meta['adapter'] = 'pve-native'
-    elif all(k in paths for k in ('live/vmlinuz', 'live/initrd.img', 'live/filesystem.squashfs', 'live/clonezilla-live-version')):
-        args = clonezilla_args(paths, read)
-        if args:
-            meta.update(adapter='clonezilla-live', boot_args=args)
-    elif 'casper/vmlinuz' in paths and ('casper/initrd' in paths or 'casper/initrd.lz' in paths):
-        meta['adapter'] = 'linux-casper'
-    elif has_dracut_boot and ('liveos/squashfs.img' in paths or 'LiveOS/squashfs.img' in paths or _is_bazzite(header.get('volume') or '')):
-        meta['adapter'] = 'dracut-cifs'
-    layout_adapter = meta['adapter']
-    meta.update(media_capability(paths, read, scripts or {}, notes or []))
-    meta['adapter_status'] = 'candidate-needs-validation'
-    if layout_adapter == 'windows':
-        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Existing Windows wimboot/SMB adapter uses extracted setup media, not ISO injection.')
-        meta['evidence'].append('sources/boot.wim + setup.exe: existing Windows adapter layout')
-    elif layout_adapter in ('pbs-native', 'pve-native') and meta['injection_state'] == 'required' or layout_adapter in ('linux-casper', 'clonezilla-live') and meta['injection_state'] == 'not-required':
-        meta['adapter_status'] = 'supported-static'
-    elif layout_adapter == 'dracut-cifs':
-        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Dracut live ISO loopback via guest CIFS share.')
-        meta['evidence'].append('dracut live boot files + LiveOS/squashfs.img: dracut live CIFS loopback layout')
-    else:
-        meta['adapter'] = 'generic-iso'
-        if layout_adapter == 'unsupported':
-            meta['evidence'].append('No proven adapter layout; falling back to direct ISO boot (sanboot) over HTTP for any bootable ISO')
-    meta['boot_verification'] = 'Not hardware-verified by static inspection'
-    if layout_adapter == 'clonezilla-live' and meta['adapter'] == 'clonezilla-live':
-        meta['evidence'].append('syslinux/isolinux.cfg: KMS live/vmlinuz entry (default fallback); interactive Clonezilla args preserved, initrd path replaced for PXE')
-    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs') else 'generic-iso'
-
-    info = read('.disk/info') if '.disk/info' in paths else None
-    treeinfo = read('.treeinfo') if '.treeinfo' in paths else None
-    discinfo = read('.discinfo') if '.discinfo' in paths else None
-    os_rel_path = next((p for p in paths if p.rsplit('/', 1)[-1] == 'os-release'), None)
-    os_rel = read(paths[os_rel_path]) if os_rel_path else None
-
-    if info:
-        vals = _shell_vals(info)
-        if 'PRODUCTLONG' in vals:
-            meta['os'] = vals['PRODUCTLONG'] or 'Proxmox'
-            v = vals.get('RELEASE')
-            if v and vals.get('ISORELEASE'): v = f"{v}-{vals['ISORELEASE']}"
-            meta['version'] = v or 'unknown'
-            meta['product'] = vals.get('PRODUCT')
-            meta['source'] = '.disk/info'; meta['confidence'] = 'high'
-        else:
-            first = info.strip().splitlines()[0] if info.strip() else ''
-            u = re.match(r'^Ubuntu(?:-(\w+))?\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*(LTS)?\s*(?:"([^"]+)")?', first)
-            m = re.match(r'^Linux Mint\s+([0-9]+(?:\.[0-9]+)*)\s*(?:"([^"]+)")?', first)
-            d = re.match(r'^Debian GNU/Linux\s+(none|[0-9]+(?:\.[0-9]+)*)\s*"([^"]+)"', first)
-            if u:
-                meta['os'] = 'Ubuntu' + (f" {u.group(1).title()}" if u.group(1) else '')
-                ver = u.group(2)
-                if u.group(3): ver += ' LTS'
-                meta['version'] = ver; meta['codename'] = u.group(4)
-                meta['source'] = '.disk/info'; meta['confidence'] = 'high'
-            elif m:
-                meta['os'] = 'Linux Mint'; meta['version'] = m.group(1); meta['codename'] = m.group(2)
-                meta['source'] = '.disk/info'; meta['confidence'] = 'high'
-            elif d:
-                meta['os'] = 'Debian'; meta['version'] = 'unknown' if d.group(1) == 'none' else d.group(1); meta['codename'] = d.group(2)
-                meta['source'] = '.disk/info'; meta['confidence'] = 'medium' if d.group(1) == 'none' else 'high'
-            else:
-                meta['os'] = first[:80] or 'unknown'
-                meta['source'] = '.disk/info'; meta['confidence'] = 'low'
-            arch = re.search(r'\b(amd64|x86_64|i386|arm64)\b', first)
-            if arch: meta['arch'] = arch.group(1)
-    elif treeinfo:
-        name = re.search(r'^\s*name\s*=\s*(.+)$', treeinfo, re.MULTILINE)
-        ver = re.search(r'^\s*version\s*=\s*(.+)$', treeinfo, re.MULTILINE)
-        arch = re.search(r'^\s*arch\s*=\s*(.+)$', treeinfo, re.MULTILINE)
-        if name: meta['os'] = name.group(1).strip()
-        if ver: meta['version'] = ver.group(1).strip()
-        if arch: meta['arch'] = arch.group(1).strip()
-        meta['source'] = '.treeinfo'; meta['confidence'] = 'high' if ver else 'medium'
-    elif os_rel:
-        vals = _os_release(os_rel)
-        if vals.get('NAME') or vals.get('ID'):
-            meta['os'] = vals.get('NAME') or vals.get('ID')
-            v = vals.get('VERSION') or vals.get('VERSION_ID')
-            if v: meta['version'] = v
-            meta['source'] = os_rel_path; meta['confidence'] = 'high' if v else 'medium'
-    elif discinfo:
-        lines = [l for l in discinfo.splitlines() if l.strip()]
-        if len(lines) >= 2:
-            meta['os'] = lines[1].strip()[:80]; meta['source'] = '.discinfo'; meta['confidence'] = 'low'
-
-    if meta['os'] == 'unknown' and 'arch/version' in paths:
-        version = (read(paths['arch/version']) or '').strip()
-        if version: meta.update(os='Arch Linux', version=version, source='arch/version', confidence='high')
-    elif meta['os'] == 'unknown' and '.alpine-release' in paths:
-        release = (read(paths['.alpine-release']) or '').split()
-        match = re.search(r'(\d+(?:\.\d+)+)', release[0]) if release else None
-        if match: meta.update(os='Alpine Linux', version=match.group(1), source='.alpine-release', confidence='high')
-
-    vol = (header.get('volume') or '').strip()
-    if vol: meta['volume'] = vol
-    if meta['os'] == 'unknown' and vol:
-        identity = _volume_identity(vol)
-        if identity:
-            meta.update(os=identity[0], version=identity[1] or 'unknown', source='volume-label', confidence='medium')
-        elif vol.lower() not in ('udf volume', 'cdrom', 'cd_rom'):
-            meta['os'] = vol; meta['source'] = 'volume-label'; meta['confidence'] = 'low'
-
-    if meta['os'] == 'Tiny Core Linux' and meta.get('version') in ('unknown', None):
-        match = re.search(r'core(?:pure64|plus)?[-_ ]?(\d+(?:\.\d+)+)', (filename or '').lower())
-        if match:
-            meta['version'] = match.group(1); meta['version_source'] = 'filename-hint'; meta['version_confidence'] = 'low'
-
-    if _is_bazzite(meta.get('os') or '', vol):
-        meta['os'] = 'Bazzite'
-        meta['version'] = _bazzite_release(meta.get('version'))
-        if meta['source'] in ('none', None): meta['source'] = 'volume-label'
-        if meta['confidence'] in ('none', 'low'): meta['confidence'] = 'medium'
-
-    if meta['adapter'] == 'windows':
-        win = windows or {}
-        hint = filename_hint(filename or '')
-        build = win.get('build')
-        major, minor = win.get('major'), win.get('minor')
-        if build is not None:
-            meta['build'] = build
-            meta['build_source'] = win.get('build_source', 'wim-xml')
-            if major == 6 and minor == 1: family = 'Windows 7'
-            elif major == 6 and minor == 2: family = 'Windows 8'
-            elif major == 6 and minor == 3: family = 'Windows 8.1'
-            elif major == 10: family = 'Windows 11' if build >= 22000 else 'Windows 10'
-            else: family = None
-            meta['os'] = family or 'Windows'
-            meta['source'] = win.get('build_source', 'wim-xml')
-            meta['confidence'] = 'medium'
-        else:
-            meta['os'] = hint.get('family') or 'Windows'
-            meta['confidence'] = 'low'
-            if hint.get('family'):
-                meta['source'] = 'filename-hint'
-        if hint.get('release'):
-            meta['version'] = hint['release']
-            meta['version_source'] = 'filename-hint'
-            meta['version_confidence'] = 'low'
-        elif build is not None:
-            meta['version'] = f"build {build}"
-            meta['version_source'] = win.get('build_source', 'wim-xml')
-            meta['version_confidence'] = 'medium'
-        if win.get('arch'): meta['arch'] = win['arch']
-        if win.get('spbuild') is not None: meta['service_build'] = win['spbuild']
-        if win.get('editions'):
-            meta['editions'] = win['editions']
-            meta['editions_source'] = win.get('editions_source')
-        sizes = header.get('sizes') or {}
-        if sizes.get('sources/boot.wim'):
-            meta['boot_wim_size'] = sizes['sources/boot.wim'] // (1024 * 1024)
-        if win.get('notes'):
-            meta.setdefault('inspection_notes', [])
-            meta['inspection_notes'].extend(win['notes'])
-        cv = read('sources/cversion.ini') if 'sources/cversion.ini' in paths else None
-        mb = re.search(r'MinClient\s*=\s*([0-9.]+)', cv or '')
-        if mb:
-            meta['minimum_client_version'] = mb.group(1)
-
-    if meta['os'] == 'unknown':
-        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows'}.get(meta['adapter'])
-        if layout_os:
-            meta['os'] = layout_os
-            if meta['source'] == 'none': meta['source'] = 'layout'
-            if meta['confidence'] == 'none': meta['confidence'] = 'low'
-    return meta
-
-def detect_iso(iso):
-    return inspect_iso(iso)[0]
-
-ISO_SECTOR = 2048
-
-def volume_label(iso):
-    """Read the ISO9660 primary volume descriptor's volume identifier."""
-    try:
-        with Path(iso).open('rb') as handle:
-            handle.seek(16 * ISO_SECTOR); pvd = handle.read(72)
-    except OSError:
-        return ''
-    if len(pvd) < 72 or pvd[0] != 1 or pvd[1:6] != b'CD001':
-        return ''
-    return pvd[40:72].decode('ascii', 'replace').strip()
-
-def el_torito(iso):
-    """True when the image has an ISO9660 El Torito boot record (what iPXE sanboot chains)."""
-    try:
-        with Path(iso).open('rb') as handle:
-            handle.seek(16 * ISO_SECTOR); pvd = handle.read(ISO_SECTOR)
-            handle.seek(17 * ISO_SECTOR); brvd = handle.read(ISO_SECTOR)
-    except OSError:
-        return False
-    return (len(pvd) == ISO_SECTOR and pvd[0] == 1 and pvd[1:6] == b'CD001'
-            and len(brvd) == ISO_SECTOR and brvd[0] == 0 and brvd[1:6] == b'CD001'
-            and brvd[7:39].startswith(b'EL TORITO SPECIFICATION'))
-
-def apply_boot_record(meta, iso):
-    """Promote a generic-iso adapter when the image is independently bootable."""
-    if meta.get('adapter') == 'generic-iso' and el_torito(iso):
-        meta['adapter_status'] = 'supported-static'
-        meta.setdefault('evidence', []).append('ISO9660 El Torito boot record present; iPXE sanboot can chain the boot image')
-        meta['rationale'] = 'Valid El Torito boot catalog detected; the ISO is booted directly as a network block device.'
-    return meta
-
-def inspect_iso(iso):
-    with SCAN_LOCK:
-        paths, header = iso_scan(iso)
-        scripts, notes = {}, []
-        candidates = [p for p in paths if re.search(r'(^|/)(initrd[^/]*|initramfs[^/]*)$', p)]
-        preferred = next((p for p in ('boot/initrd.img', 'casper/initrd', 'casper/initrd.lz') if p in paths), None)
-        chosen = preferred or (candidates[0] if len(candidates) == 1 else None)
-        if chosen:
-            try:
-                if not safe_member(paths[chosen]): raise ValueError('Unsafe ISO member path')
-                data = bounded_run(['7z','x','-so','-spd',str(iso),paths[chosen]], 128 * 1024 * 1024)
-                scripts = initrd_scripts(data)
-                notes.append(chosen + ': static prefix inspection; compressed input <=128 MiB, decoded budget <=512 MiB; absence is inconclusive')
-            except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                notes.append(chosen + ': inspection incomplete: ' + str(exc)[:160])
-        else:
-            notes.append('No unique initrd selected; ambiguous or missing layout')
-        win = windows_image_meta(iso, paths) if any(k in paths for k in ('sources/boot.wim', 'sources/install.wim', 'sources/install.esd')) else None
-        meta = detect_meta(paths, header, lambda internal: iso_read(iso, internal), scripts, notes, windows=win, filename=iso.name)
-        return apply_boot_record(meta, iso), paths
 
 def scan_iso(filename):
     if filename not in iso_names() or not NAME.fullmatch(filename): raise ValueError('Unknown ISO')
@@ -1830,159 +1247,6 @@ def service_status():
         status.update(service=active.stdout.strip(),logs=logs.stdout[:16000] if logs else '')
     return status
 
-def boot_script(profile):
-    base = f'http://{HOST}:{PORT}'
-    slug = profile['slug']
-    if profile['kind'] == 'generic-iso':
-        return '\n'.join(['#!ipxe', f'sanboot {base}/isos/{quote(profile["filename"])} || goto failed', ':failed', 'shell', ''])
-    if profile['kind'] == 'linux-casper':
-        args = profile.get('args', f"boot=casper ip=dhcp iso-url={base}/isos/{quote(profile['filename'])} ---")
-        return '\n'.join(['#!ipxe',f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',f'initrd {base}/bootfiles/{slug}/initrd || goto failed','boot || goto failed',':failed','shell',''])
-    if profile['kind'] == 'clonezilla-live':
-        args = profile['args']
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
-    if profile['kind'] == 'dracut-cifs':
-        vol = profile.get('volume') or 'Bazzite-Live'
-        args = profile.get('args', f"root=live:CDLABEL={vol} rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{HOST}/raw-isos/{profile['filename']} enforcing=0 quiet")
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
-    if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
-        return '\n'.join(['#!ipxe',f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed',f'initrd {base}/bootfiles/{slug}/initrd || goto failed',f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed','boot || goto failed',':failed','shell',''])
-    return '\n'.join(['#!ipxe',f'kernel {base}/assets/wimboot || goto failed',f'initrd {base}/windows/{slug}/winpeshl.ini winpeshl.ini || goto failed',f'initrd {base}/windows/{slug}/startup.bat startup.bat || goto failed',f'initrd {base}/windows/{slug}/boot/bcd BCD || goto failed',f'initrd {base}/windows/{slug}/boot/boot.sdi boot.sdi || goto failed',f'initrd {base}/windows/{slug}/sources/boot.wim boot.wim || goto failed','boot || goto failed',':failed','shell',''])
-
-
-_DRACUT_HOOK_CPIO = None
-
-
-def dracut_cifs_hook_cpio():
-    global _DRACUT_HOOK_CPIO
-    if _DRACUT_HOOK_CPIO is not None:
-        return _DRACUT_HOOK_CPIO
-
-    script = b'''#!/bin/sh
-type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
-type info >/dev/null 2>&1 || info() { echo "$@"; }
-type warn >/dev/null 2>&1 || warn() { echo "$@" >&2; }
-
-[ -e /run/cifs-iso-attached ] && exit 0
-
-cifsiso=$(getarg cifsiso=)
-[ -z "$cifsiso" ] && exit 0
-
-share="${cifsiso%/*}"
-isofile="${cifsiso##*/}"
-
-if ! grep -q " /run/cifs-iso " /proc/mounts 2>/dev/null; then
-    mkdir -p /run/cifs-iso
-    if ! mount.cifs "$share" /run/cifs-iso -o ro,guest,vers=3.0,sec=none 2>/dev/null; then
-        if ! mount.cifs "$share" /run/cifs-iso -o ro,guest 2>/dev/null; then
-            exit 1
-        fi
-    fi
-fi
-
-isopath="/run/cifs-iso/$isofile"
-if [ ! -f "$isopath" ]; then
-    warn "OllyPXE: ISO $isofile not found in $share"
-    exit 1
-fi
-
-modprobe loop 2>/dev/null || true
-loopdev=$(losetup -j "$isopath" 2>/dev/null | while IFS=: read -r dev _; do echo "$dev"; break; done)
-if [ -z "$loopdev" ]; then
-    loopdev=$(losetup -f --show -r "$isopath")
-fi
-
-if [ -z "$loopdev" ]; then
-    warn "OllyPXE: losetup failed for $isopath"
-    exit 1
-fi
-
-info "OllyPXE: Attached $isopath as $loopdev"
-: > /run/cifs-iso-attached
-
-vol=$(blkid -s LABEL -o value "$loopdev" 2>/dev/null)
-if [ -z "$vol" ]; then
-    vol=$(getarg CDLABEL=)
-fi
-if [ -z "$vol" ]; then
-    vol=$(getarg root=)
-    case "$vol" in
-        *CDLABEL=*) vol=${vol#*CDLABEL=} ;;
-        *LABEL=*) vol=${vol#*LABEL=} ;;
-        *) vol="" ;;
-    esac
-fi
-if [ -n "$vol" ]; then
-    mkdir -p /dev/disk/by-label
-    ln -sf "$loopdev" "/dev/disk/by-label/$vol"
-fi
-
-udevadm trigger --action=change "$loopdev" 2>/dev/null || true
-udevadm settle 2>/dev/null || true
-
-if [ ! -b /dev/mapper/live-rw ]; then
-    if [ -x /sbin/dmsquash-live-root ]; then
-        /sbin/dmsquash-live-root "$loopdev" || true
-    elif [ -x /usr/bin/dmsquash-live-root ]; then
-        /usr/bin/dmsquash-live-root "$loopdev" || true
-    fi
-fi
-
-[ -n "$job" ] && rm -f -- "$job"
-: > "$hookdir"/initqueue/work
-'''
-
-    out = io.BytesIO()
-    ino = 1
-
-    def write_entry(path, data, mode):
-        nonlocal ino
-        path_b = path.encode('utf-8') + b'\0'
-        namesize = len(path_b)
-        filesize = len(data)
-        hdr = (
-            f"070701{ino:08x}{mode:08x}00000000000000000000000100000000"
-            f"{filesize:08x}00000000000000000000000000000000{namesize:08x}00000000"
-        ).encode('ascii')
-        out.write(hdr)
-        out.write(path_b)
-        if (110 + namesize) % 4:
-            out.write(b'\0' * (4 - ((110 + namesize) % 4)))
-        if filesize > 0:
-            out.write(data)
-            if filesize % 4:
-                out.write(b'\0' * (4 - (filesize % 4)))
-        ino += 1
-
-    dirs = [
-        'var',
-        'var/lib',
-        'var/lib/dracut',
-        'var/lib/dracut/hooks',
-        'var/lib/dracut/hooks/initqueue',
-        'var/lib/dracut/hooks/initqueue/online',
-        'var/lib/dracut/hooks/initqueue/settled',
-    ]
-    for d in dirs:
-        write_entry(d, b'', 0o040755)
-
-    write_entry('var/lib/dracut/hooks/initqueue/online/01-cifs-iso.sh', script, 0o100755)
-    write_entry('var/lib/dracut/hooks/initqueue/settled/01-cifs-iso.sh', script, 0o100755)
-
-    trailer = b'TRAILER!!!\0'
-    hdr = f"0707010000000000000000000000000000000000000001000000000000000000000000000000000000000000000000{len(trailer):08x}00000000".encode('ascii')
-    out.write(hdr)
-    out.write(trailer)
-    if (110 + len(trailer)) % 4:
-        out.write(b'\0' * (4 - ((110 + len(trailer)) % 4)))
-
-    pad = (512 - (out.tell() % 512)) % 512
-    if pad:
-        out.write(b'\0' * pad)
-
-    _DRACUT_HOOK_CPIO = out.getvalue()
-    return _DRACUT_HOOK_CPIO
-
 
 class App(BaseHTTPRequestHandler):
     server_version = 'OllyPXE/1.0'
@@ -2079,7 +1343,7 @@ class App(BaseHTTPRequestHandler):
         return False
     def login_page(self, error=''):
         message = '<p>' + html.escape(error) + '</p>' if error else ''
-        return '<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Sign in · OllyPXE</title><link rel=icon href=/favicon.png type=image/png><style>:root{--bg:#0b1220;--panel:#131c2e;--line:#24324a;--text:#e8eef6;--muted:#8fa0b3;--accent:#4cc2e0;--ink:#04131a}*{box-sizing:border-box}body{min-height:100vh;margin:0;display:grid;place-items:center;padding:1.5rem;font:15px/1.5 system-ui;background:var(--bg);color:var(--text)}main{width:min(100%,25rem);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:2rem;box-shadow:0 1.5rem 4rem #0005}img{display:block;width:min(100%,28rem);max-width:100%;margin:0 auto 2rem}h1{margin:0;font-size:1.5rem;text-align:center}p{color:var(--muted)}label{display:block;margin-top:1rem}input,button{width:100%;padding:.7rem .8rem;border-radius:7px;font:inherit}input{margin-top:.35rem;background:var(--bg);border:1px solid var(--line);color:var(--text)}button{margin-top:1.5rem;border:0;background:var(--accent);color:var(--ink);font-weight:700;cursor:pointer}:focus-visible{outline:3px solid #7fd8f2;outline-offset:2px}</style><main><img src=/assets/banner.png alt=OllyPXE><h1>Sign in</h1>' + message + '<form method=post action=/login><label>Username<input name=username autocomplete=username required autofocus></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Log in</button></form></main>'
+        return web.render_login(message)
     def admin(self):
         if self.user['role'] == 'admin': return True
         self.reply(403, json.dumps({'error':'Admin role required'}), 'application/json'); return False
@@ -2411,7 +1675,8 @@ class App(BaseHTTPRequestHandler):
                 act = '<span class=tag>Downloaded</span>' if item.get('downloaded') else f'<button onclick="downloadDriverPack({html.escape(json.dumps(item["url"]), quote=True)},{html.escape(json.dumps(c_fname), quote=True)})">Download</button>'
                 driver_catalog_rows.append(f'<tr data-file="{html.escape(c_fname, quote=True)}"><td><strong>{html.escape(item["name"])}</strong><br><small>{html.escape(item["desc"])}</small></td><td><span class=tag>{html.escape(vendor)}</span></td><td><code>{html.escape(c_fname)}</code></td><td class=admin>{act}<span class=rowstate data-file="{html.escape(c_fname, quote=True)}"></span></td></tr>')
             with LOCK: csrf = html.escape(SESSIONS.get(getattr(self, 'session_token', None), {}).get('csrf', ''), quote=True)
-            page='''<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>OllyPXE</title><link rel=icon href=/favicon.png type=image/png><style>:root{--bg:#0b1220;--panel:#131c2e;--panel2:#0f1726;--line:#24324a;--text:#e8eef6;--muted:#8fa0b3;--accent:#4cc2e0;--accent-ink:#04131a;--ok:#3fbf7f;--warn:#e0b24c;--bad:#e06a5a;--focus:#7fd8f2}*{box-sizing:border-box}html,body{margin:0}body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}a{color:var(--accent)}:focus-visible{outline:3px solid var(--focus);outline-offset:2px}.layout{display:grid;grid-template-columns:15rem 1fr;height:100vh;overflow:hidden}nav{display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line);padding:1.25rem 1rem;position:sticky;top:0;height:100vh;overflow:auto}nav h1{font-size:1.15rem;margin:0 0 1.5rem}nav h1 img{max-width:100%;height:auto;display:block}nav button{display:block;width:100%;text-align:left;background:transparent;color:var(--text);border:0;border-radius:6px;padding:.6rem .8rem;margin:.15rem 0;cursor:pointer;font-size:.95rem}nav button:hover{background:#1b2740}nav button.active{background:var(--accent);color:var(--accent-ink);font-weight:600}nav .task-status{margin-top:auto;padding:.8rem 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:.5rem}.task-header{display:flex;align-items:center;justify-content:space-between;padding:0 .2rem;font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}.tag.idle{background:transparent;border-color:var(--line);color:var(--muted);font-weight:500}.tag.active{background:#0e3346;border-color:var(--accent);color:var(--accent);font-weight:600}.tag.error{background:#331312;border-color:var(--bad);color:var(--bad);font-weight:600}nav .task-status progress{width:100%;height:5px;border-radius:3px;overflow:hidden;border:0;background:var(--panel2);accent-color:var(--accent)}nav .task-status progress::-webkit-progress-bar{background:var(--panel2)}nav .task-status progress::-webkit-progress-value{background:var(--accent);border-radius:3px}nav .task-status strong{display:block;font-size:.78rem;color:var(--accent);word-break:break-word;padding:0 .2rem}nav .task-activity{display:flex;flex-direction:column;gap:.35rem;max-height:13rem;overflow-y:auto}.task-card{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:.45rem .55rem;display:flex;flex-direction:column;gap:.2rem;font-size:.78rem;line-height:1.3}.task-card.working{border-left:3px solid var(--accent);background:#0e1828}.task-card.error{border-left:3px solid var(--bad);background:#1a0f12}.task-card.boot{border-left:3px solid var(--ok);background:#0d1a16}.task-head{display:flex;align-items:center;justify-content:space-between;gap:.3rem}.task-name{font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}.task-pct{font-size:.72rem;font-weight:700;color:var(--accent);white-space:nowrap}.task-desc{color:var(--muted);font-size:.73rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.task-time{color:var(--muted);font-size:.7rem;white-space:nowrap}.task-bar{height:4px;background:#162438;border-radius:2px;overflow:hidden;margin-top:.2rem}.task-bar-inner{height:100%;background:var(--accent);border-radius:2px;transition:width .2s ease}.task-empty{font-size:.75rem;color:var(--muted);padding:.35rem .2rem;display:flex;align-items:center;gap:.45rem}.idle-dot{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;opacity:.8;flex-shrink:0}.pulse-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);display:inline-block;animation:taskPulse 1.4s infinite;flex-shrink:0}@keyframes taskPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(.75)}}#libFilter,#catalogFilter{width:100%;max-width:24rem;padding:.55rem .85rem;margin:0 0 1rem;background:var(--panel2);border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit}#libFilter:focus,#catalogFilter:focus{border-color:var(--accent);outline:none}td.empty-state{text-align:center;padding:2rem 1rem;color:var(--muted)}td.empty-state a{font-weight:600}nav .account{padding-top:1rem;border-top:1px solid var(--line)}nav .account span,nav .account small{display:block;padding:.1rem .8rem}nav .account small{color:var(--muted);text-transform:capitalize}nav .account form{margin:0}main{padding:1.5rem 2rem;min-width:0;overflow:auto}.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1.25rem 1.5rem;margin:0 0 1rem}h1,h2,h3{margin-top:0}h2{font-size:1.2rem}#message{padding:.7rem .9rem;border-radius:8px;background:var(--panel2);border:1px solid var(--line);margin-bottom:1rem;white-space:pre-wrap}#message:empty{display:none}#message.success{border-color:var(--ok);color:var(--ok)}#message.error{border-color:var(--bad);color:var(--bad)}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.8rem}.metric{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:.9rem 1rem}.metric span{display:block;color:var(--muted);font-size:.85rem}.metric b{display:block;font-size:1.6rem;color:var(--accent);font-weight:600}.tablewrap{overflow-x:auto}.rowstate{display:block;color:var(--warn);font-size:.85rem}.rowstate:empty{display:none}.rowstate.working{color:var(--accent)}table{width:100%;border-collapse:collapse}td,th{padding:.5rem .6rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere}th{font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}td strong{word-break:break-word}td small{color:var(--muted)}.sub{color:var(--muted);font-weight:400}.tag{font-size:.72rem;background:var(--panel2);border:1px solid var(--line);color:var(--warn);padding:.1rem .4rem;border-radius:999px;white-space:nowrap}.win-drivers{margin-top:.4rem;font-size:.82rem;color:var(--muted)}.win-drivers label{cursor:pointer}.win-drivers input{margin-right:.3rem;vertical-align:middle}.badge{display:inline-block;padding:.25rem .6rem;border-radius:999px;font-size:.85rem;font-weight:600;white-space:nowrap}.badge.ok{background:#123522;color:#6fe3a5;border:1px solid #2a6a45}.badge.warn{background:#33290f;color:#f0c96a;border:1px solid #6a5a2a}.badge.bad{background:#331312;color:#f09285;border:1px solid #6a2a24}.badge.neutral{background:#1b2740;color:var(--muted);border:1px solid var(--line)}button{background:var(--accent);color:var(--accent-ink);border:0;border-radius:6px;padding:.5rem .85rem;cursor:pointer;font-weight:600;font-size:.88rem;transition:background-color .15s,filter .15s,transform .05s}button:active{transform:translateY(1px)}.service-actions{display:flex;gap:.5rem;align-items:center;margin:1rem 0}.service-actions button{padding:.5rem 1rem;font-size:.85rem;font-weight:600}.service-actions [hidden]{display:none}button:hover{filter:brightness(1.08)}button.delete{background:var(--bad);color:#1a0503}button:disabled{opacity:.4;cursor:not-allowed}th.manage,td.manage{white-space:nowrap}td.manage{vertical-align:middle}td.manage button{padding:.35rem .65rem;font-size:.82rem;white-space:nowrap;margin-right:.25rem}td.manage button:last-child{margin-right:0}input:not([type=checkbox]):not([type=file]):not([type=hidden]),select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:.5rem .75rem;font:inherit;font-size:.9rem;outline:none;transition:border-color .15s,box-shadow .15s}input:not([type=checkbox]):not([type=file]):not([type=hidden]):focus,select:focus{border-color:var(--focus);box-shadow:0 0 0 2px rgba(127,216,242,.2)}input[type=file]{color:var(--muted);font-size:.88rem;max-width:100%}input[type=file]::file-selector-button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:.5rem .85rem;margin-right:.75rem;cursor:pointer;font:inherit;font-weight:600;font-size:.85rem;transition:background .15s,border-color .15s}input[type=file]::file-selector-button:hover{background:#1b2740;border-color:var(--accent)}form,.form-row{max-width:32rem}.form-row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin:.8rem 0}.form-row input:not([type=checkbox]):not([type=file]):not([type=hidden]){flex:1;min-width:14rem}.form-group{margin-bottom:1rem}.form-group label{display:block;font-weight:500;margin-bottom:.35rem;font-size:.9rem}.form-group input,.form-group select{width:100%}.form-group small{display:block;color:var(--muted);margin-top:.25rem;font-size:.8rem}input[type=checkbox]{accent-color:var(--accent);cursor:pointer}button.btn-ok{background:var(--ok);color:#021c10}progress{vertical-align:middle;width:14rem;accent-color:var(--accent)}pre{white-space:pre-wrap;margin:0}#serverLog{height:60vh;max-height:60vh;overflow:auto;background:var(--panel2);padding:1rem;border-radius:8px;font-size:.85rem;color:#c8d6e5}details.tech{margin-top:.4rem}details.tech summary{cursor:pointer;color:var(--muted);font-size:.85rem}details.tech table{margin-top:.5rem;font-size:.85rem;background:var(--panel2)}.unknown{color:var(--muted)}.warn{color:var(--warn)}.page{display:none}.page.active{display:block}@media(max-width:760px){.layout{display:block;height:auto;overflow:visible}nav{height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}nav button{display:inline-block;width:auto;margin:.15rem .25rem .15rem 0}main{padding:1rem;height:auto;overflow:visible}}</style><div class=layout><nav aria-label=Main><h1><img src=/assets/logo.png alt="OllyPXE"></h1><button data-page=status class=active onclick="showPage('status')">Status</button><button data-page=library onclick="showPage('library')">ISO library</button><button data-page=catalog onclick="showPage('catalog')">Catalog</button><button data-page=upload class=admin onclick="showPage(\'upload\')">Upload ISO</button><button data-page=drivers class=admin onclick="showPage(\'drivers\')">Drivers</button><button data-page=users class=admin onclick="showPage(\'users\')">Users</button><button data-page=settings class=admin onclick="showPage(\'settings\')">Settings</button><div class="task-status" aria-live=polite><div class=task-header><span>Jobs &amp; Activity</span><span id=taskBadge class="tag idle">Idle</span></div><progress id=progress max=100 value=0 hidden></progress><strong id=uploadState hidden></strong><div id=activityList class=task-activity></div></div><div class=account><span id=accountName>Signed in</span><small id=accountRole></small><button data-page=account onclick="showPage('account')">My account</button><form method=post action=/logout><button>Log out</button></form></div></nav><main><pre id=message role=alert aria-live=polite></pre><section id=status class="page active card"><div class=metrics><div class=metric><span>Service</span><b id=serviceState>Loading...</b></div><div class=metric><span>ISO library</span><b id=isoCount>–</b></div><div class=metric><span>Library size</span><b id=librarySize>–</b></div><div class=metric><span>Boot entries</span><b id=profileCount>–</b></div><div class=metric><span>Host uptime</span><b id=uptime>–</b></div></div><div class=service-actions><button id=playButton class="btn btn-ok admin" onclick="service('start')" aria-label="Start service" title="Start service" hidden>Start</button><button class="btn admin" onclick="service('restart')" aria-label="Restart service" title="Restart service">Restart</button><button class="btn delete admin" onclick="service('stop')" aria-label="Stop service" title="Stop service">Stop</button></div><h2>Recent client boots <small>Persistent audit history</small></h2><div class=tablewrap><table><thead><tr><th>Time</th><th>Client IP</th><th>Stage</th><th>Target / Item</th><th>Details</th></tr></thead><tbody id=bootHistoryRows><tr><td colspan=5>Loading boot history...</td></tr></tbody></table></div><h2>Service log <small>Newest first</small></h2><pre id=serverLog>Loading...</pre></section><section id=library class="page card"><h2>ISO library</h2><p>OS and version are detected from ISO contents (e.g. .disk/info, .treeinfo, os-release, arch/version, .alpine-release, the ISO9660 volume label, Windows image XML). A release read only from the ISO filename is shown with a <span class=tag>filename hint</span> tag and never affects booting.</p><input id=libFilter type=search placeholder="Filter by name or OS" aria-label="Filter ISOs" oninput="filterLib(this.value)"><div class=tablewrap><table><tr><th>ISO</th><th>Detected OS</th><th>Boot method</th><th>Status</th><th class="manage admin">Manage</th></tr>'''+(''.join(rows) or '<tr><td colspan=5>No ISOs yet. <a href="#upload">Upload one</a> or pick one from the <a href="#catalog">Catalog</a>.</td></tr>')+'''</table></div></section><section id=catalog class="page card"><h2>Download Catalog</h2><p>Curated Linux distributions and diagnostics/recovery utilities. Click Download to fetch an image directly to the ISO library.</p><input id=catalogFilter type=search placeholder="Filter catalog" aria-label="Filter catalog" oninput="filterCatalog(this.value)"><div class=tablewrap><table><tr><th>Item</th><th>Type</th><th>Filename</th><th class=admin>Action</th></tr>''' + ''.join(catalog_rows) + '''</table></div></section><section id=upload class="page card"><h2>Upload ISO</h2><p>Upload an ISO or paste a direct http(s) link, then Deploy it from the ISO library once scanned. Known layouts get a tailored boot route; anything else boots directly over the network.</p><div class=form-row><input id=file type=file accept=".iso"><button id=uploadButton onclick="uploadIso()">Upload ISO</button></div><div class=form-row><input id=url type=url placeholder="https://host/path/image.iso"><button id=fetchButton onclick="fetchUrl()">Fetch from URL</button></div></section><section id=drivers class="page card"><h2>Drivers</h2><p>Download verified vendor driver packs on demand or upload custom driver packages (.zip) to inject into Windows boot.wim on deploy. VirtIO and WinPE drivers automatically extract upon download.</p><div class=admin><h3>Driver Catalog (On-Demand Downloads)</h3><p>Verified driver packages for virtualized and bare-metal Windows installations. Drivers automatically extract directly into the injection library.</p><div class=tablewrap><table><tr><th>Package</th><th>Vendor</th><th>Filename</th><th class=admin>Action</th></tr>''' + ''.join(driver_catalog_rows) + '''</table></div></div><div class=admin style="margin-top:1.5rem"><h3>Fetch Driver Package from URL</h3><div class=form-row><input id=fetchDriverUrl placeholder="https://.../driver-pack.cab or .zip or .iso"><button onclick="fetchDriverUrl()">Fetch from URL</button></div></div><div class=admin style="margin-top:1.5rem"><h3>Upload Custom Driver Package (.zip)</h3><p>Upload a .zip of .inf/.sys/.cat driver files to inject into Windows boot.wim.</p><div class=form-row><input id=driverFile type=file accept=".zip"><button id=driverUploadButton onclick="uploadDriver()">Upload driver</button></div><p><strong id=driverState>Choose a driver .zip to upload.</strong></p></div><h3 style="margin-top:1.5rem">Extracted Driver Packages (Ready for Windows Injection)</h3><div class=tablewrap><table><tr><th>Package</th><th>Manage</th></tr><tbody id=driverList></tbody></table></div></section><section id=users class="page card"><h2>Users</h2><p id=bootstrapNotice></p><form onsubmit="createUser(event)"><div class=form-group><label for=newUsername>Username</label><input id=newUsername required pattern="[A-Za-z0-9._-]{3,64}" autocomplete=username></div><div class=form-group><label for=newPassword>Password</label><input id=newPassword type=password required minlength=12 maxlength=256 autocomplete=new-password></div><div class=form-group><label for=newRole>Role</label><select id=newRole><option value=admin>Admin</option><option value=user>Read-only user</option></select></div><button>Create user</button></form><div class=tablewrap><table><tr><th>User</th><th>Role</th><th>Status</th><th>Created</th><th>Manage</th></tr><tbody id=userRows></tbody></table></div></section><section id=settings class="page card"><h2>Settings</h2><p>iPXE boot menu and display options. Changes apply to the next client boot; no service restart needed.</p><form onsubmit="saveSettings(event)"><div class=form-group><label for=setModeTimeout>Display mode timeout (seconds)</label><input id=setModeTimeout type=number min=0 max=3600 step=1 required><small>Countdown for initial display mode selection (default 10s).</small></div><div class=form-group><label for=setDefaultMode>Default display mode</label><select id=setDefaultMode><option value="mode-1080p">1080p Graphical (Default)</option><option value="mode-low">1024x768 Lower Resolution</option><option value="mode-text">Legacy All-Text</option></select></div><div class=form-group><label for=setMenuTimeout>Boot menu timeout (seconds)</label><input id=setMenuTimeout type=number min=0 max=3600 step=1 required><small>Countdown for main boot menu (default 30s). Default boot target is local HDD / SSD.</small></div><button>Save settings</button></form></section><section id=account class="page card"><h2>My account</h2><p>Signed in as <strong id=accountUsername></strong> <span id=accountRolePage></span></p><form onsubmit="changeOwnPassword(event)"><div class=form-group><label for=currentPassword>Current password</label><input id=currentPassword type=password required autocomplete=current-password></div><div class=form-group><label for=ownNewPassword>New password</label><input id=ownNewPassword type=password required minlength=12 maxlength=256 autocomplete=new-password></div><div class=form-group><label for=confirmPassword>Confirm new password</label><input id=confirmPassword type=password required minlength=12 maxlength=256 autocomplete=new-password></div><button>Change password</button></form></section></main></div><script>const uploadState=document.getElementById('uploadState'),serviceState=document.getElementById('serviceState'),isoCount=document.getElementById('isoCount'),profileCount=document.getElementById('profileCount'),uptime=document.getElementById('uptime'),log=document.getElementById('serverLog');const message=document.getElementById('message'),fileInput=document.getElementById('file'),progress=document.getElementById('progress'),uploadButton=document.getElementById('uploadButton'),playButton=document.getElementById('playButton');let wasWorking=false,uploading=false,fetchingIso=null,polling=false,pollTimer;function notify(msg,isErr=false,persist=false){message.textContent=msg;message.className=isErr?'error':'success';if(persist&&window.sessionStorage){try{sessionStorage.setItem('olly_msg',JSON.stringify({msg,isErr}))}catch(_){}}}function checkFlash(){if(window.sessionStorage){try{const f=sessionStorage.getItem('olly_msg');if(f){sessionStorage.removeItem('olly_msg');const j=JSON.parse(f);message.textContent=j.msg;message.className=j.isErr?'error':'success'}}catch(_){}}}checkFlash();function route(){const pages=['status','library','catalog','upload','drivers','users','settings','account'];let page=location.hash.slice(1);if(!pages.includes(page)){page='status';history.replaceState(null,'','#status')}document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===page));document.querySelectorAll('nav button').forEach(x=>{x.classList.toggle('active',x.dataset.page===page);if(x.dataset.page===page)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current')});if(page==='users')users();if(page==='settings')loadSettings()}function showPage(page){location.hash=page;route()}window.addEventListener('hashchange',route);route();async function service(action){if(action!=='start'&&!confirm(action[0].toUpperCase()+action.slice(1)+' the PXE service? Clients booting now will fail.'))return;try{const r=await fetch('/api/service/'+action,{method:'POST',signal:AbortSignal.timeout(10000)});const t=r.ok?'Service '+action+' requested.':await r.text();notify(t,!r.ok)}catch(e){notify('Service request failed: '+e.message,true)}await pollStatus()}async function run(action,filename,extra={}){if(action==='delete'&&!confirm('Delete '+filename+' and extracted boot files?'))return;setRowBusy(filename,true);if(action!=='delete')notify(action+' '+filename+'...');try{const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename,...extra}),signal:AbortSignal.timeout(10000)});const t=await r.text(),ok=r.ok,msg=ok?action+' '+filename+' requested.':t;if(ok&&!['deploy','undeploy','import','unimport','scan','delete'].includes(action)&&!uploading){notify(msg,false,true);location.reload()}else if(action!=='delete'||!ok){notify(msg,!ok)}if(ok&&['deploy','undeploy','import','unimport','scan','delete'].includes(action))wasWorking=true;else if(!ok)setRowBusy(filename,false)}catch(e){notify('Request failed: '+e.message,true);setRowBusy(filename,false)}await pollStatus()}function filterLib(q){q=q.toLowerCase();document.querySelectorAll('#library tr[data-file]').forEach(r=>{r.hidden=!r.textContent.toLowerCase().includes(q)})}function filterCatalog(q){q=q.toLowerCase();document.querySelectorAll('#catalog tr[data-file]').forEach(r=>{r.hidden=!r.textContent.toLowerCase().includes(q)})}function setRowBusy(filename,busy){document.querySelectorAll('[data-file="'+filename+'"] button').forEach(b=>{b.disabled=busy})}function deployIso(filename){const cb=document.querySelector('input.inject-drivers[data-file="'+filename+'"]');const extra=cb?{inject_drivers:cb.checked}:{};run('deploy',filename,extra)}const importIso=deployIso;function renameIso(filename){const newName=prompt('New ISO filename:',filename);if(newName&&newName!==filename)run('rename',filename,{new_name:newName})}function downloadDriverPack(url,filename){setRowBusy(filename,true);notify('Requesting download of '+filename+'...');fetch('/api/drivers/fetch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,filename})}).then(async r=>{const t=await r.text();if(r.ok){const data=JSON.parse(t);uploadState.textContent='Fetching driver '+data.filename+'...';wasWorking=true;notify('Downloading driver package '+data.filename+'...')}else{notify(t,true);setRowBusy(filename,false)}}).catch(e=>{notify('Driver download request failed: '+e.message,true);setRowBusy(filename,false);});}function fetchDriverUrl(){const inp=document.getElementById('fetchDriverUrl');const u=inp?inp.value.trim():'';if(!u){notify('Enter a driver package URL',true);return}const fn=u.split('/').pop().split('?')[0];downloadDriverPack(u,fn);}function uploadDriver(){const f=document.getElementById('driverFile').files[0];if(!f||!f.name.toLowerCase().endsWith('.zip')){notify('Choose a .zip driver package',true);return}const b=document.getElementById('driverUploadButton'),st=document.getElementById('driverState');b.disabled=true;st.textContent='Uploading '+f.name+'...';const x=new XMLHttpRequest();x.open('PUT','/api/drivers/'+encodeURIComponent(f.name));x.onerror=x.onabort=()=>{b.disabled=false;st.textContent='Upload failed.';notify('Driver upload failed.',true)};x.onload=()=>{b.disabled=false;st.textContent=x.status===201?'Upload complete.':x.responseText;if(x.status===201){notify('Driver package uploaded: '+f.name,false,true);location.reload()}else{notify(x.responseText||'Upload failed',true)}};x.send(f)}function deleteDriver(name){if(!confirm('Delete driver package '+name+'?'))return;fetch('/api/drivers/'+encodeURIComponent(name)+'/delete',{method:'POST'}).then(async r=>{const t=await r.text();if(r.ok){notify('Driver package deleted: '+name,false,true);location.reload()}else{notify(t||'Delete driver failed',true)}}).catch(e=>notify('Delete driver failed: '+e.message,true))}function uploadIso(){if(uploading)return;const f=fileInput.files[0];if(!f||!f.name.toLowerCase().endsWith('.iso')){notify('Choose an ISO',true);return}uploading=true;uploadButton.disabled=true;progress.hidden=false;uploadState.hidden=false;uploadState.textContent=`Uploading ${f.name}...`;progress.value=0;const x=new XMLHttpRequest();x.open('PUT','/api/isos/'+encodeURIComponent(f.name));x.upload.onprogress=e=>{if(e.lengthComputable){const n=Math.round(e.loaded/e.total*100);progress.value=n;uploadState.textContent=`Uploading ${f.name}: ${n}%`}};x.onerror=x.onabort=()=>{uploading=false;uploadButton.disabled=false;progress.hidden=true;uploadState.hidden=false;uploadState.textContent='Upload failed. Retry when connected.';notify(uploadState.textContent,true)};x.onload=()=>{uploading=false;uploadButton.disabled=false;progress.hidden=true;if(x.status!==201){uploadState.hidden=false;uploadState.textContent=x.status===409?x.responseText:`Upload failed (${x.status})`}else{uploadState.hidden=true;uploadState.textContent='Upload complete. Inspecting...'};if(x.status===201){notify(x.responseText||'Upload complete.',false,true);location.reload()}else{notify(x.responseText||`Upload failed (${x.status})`,true)}};x.send(f)}function downloadCatalog(url,filename){setRowBusy(filename,true);notify('Requesting download of '+filename+'...');fetch('/api/fetch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,filename})}).then(async r=>{const t=await r.text();if(r.ok){const data=JSON.parse(t);fetchingIso=data.filename;uploadState.textContent='Fetching '+fetchingIso+'...';wasWorking=true;notify('Downloading '+fetchingIso+'...')}else{notify(t,true);setRowBusy(filename,false)}}).catch(e=>{notify('Download request failed: '+e.message,true);setRowBusy(filename,false)}).finally(()=>pollStatus())}function fetchUrl(){const url=(document.getElementById('url').value||'').trim();if(!url){notify('Paste an ISO URL',true);return}const b=document.getElementById('fetchButton');b.disabled=true;notify('Fetching '+url+'...');uploadState.textContent='Requesting fetch...';progress.value=0;fetch('/api/fetch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})}).then(async r=>{const t=await r.text();if(r.ok){const data=JSON.parse(t);fetchingIso=data.filename;uploadState.textContent=`Fetching ${fetchingIso}...`;wasWorking=true;notify('Fetching '+fetchingIso+'...')}else{notify(t,true);uploadState.textContent='Fetch request failed.';b.disabled=false}}).catch(e=>{notify('Fetch failed: '+e.message,true);uploadState.textContent='Fetch failed.';b.disabled=false}).finally(()=>pollStatus())}function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}async function users(){try{const r=await fetch('/api/users',{signal:AbortSignal.timeout(10000)}),j=await r.json();if(!r.ok)throw new Error(j.error||'HTTP '+r.status);document.getElementById('bootstrapNotice').textContent=j.bootstrap_active?'Create first local admin. Environment bootstrap account is disabled after this. Sign in again with new account.':'Environment bootstrap account disabled.';document.getElementById('userRows').innerHTML=(j.users||[]).map(u=>`<tr><td>${esc(u.username)}</td><td>${u.role}${u.bootstrap?' (environment)':''}</td><td>${u.enabled?'Enabled':'Disabled'}</td><td>${u.created_at?new Date(u.created_at*1000).toLocaleString():'Environment'}</td><td>${u.bootstrap?'Disable by creating first local admin.':`<button onclick="resetPassword('${esc(u.username)}')">Password</button> <button onclick="setUser('${esc(u.username)}',${!u.enabled})">${u.enabled?'Disable':'Enable'}</button> <button class=delete onclick="deleteUser('${esc(u.username)}')">Delete</button>`}</td></tr>`).join('')}catch(e){notify('User refresh failed: '+e.message,true)}}async function userRequest(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)}),t=await r.text();if(!r.ok)throw new Error(t);return t}async function changeOwnPassword(e){e.preventDefault();const current_password=document.getElementById('currentPassword').value,new_password=document.getElementById('ownNewPassword').value,confirm_password=document.getElementById('confirmPassword').value;if(new_password!==confirm_password){notify('New passwords do not match',true);return}try{await userRequest('/api/account/password',{current_password,new_password,confirm_password});e.target.reset();notify('Password changed.')}catch(e){notify('Password change failed: '+e.message,true)}}async function createUser(e){e.preventDefault();try{await userRequest('/api/users',{username:document.getElementById('newUsername').value,password:document.getElementById('newPassword').value,role:document.getElementById('newRole').value});notify('User created. Sign in again with new account if bootstrap was disabled.',false,true);location.reload()}catch(e){notify('Create user failed: '+e.message,true)}}async function resetPassword(username){const password=prompt('New password for '+username);if(!password)return;try{await userRequest('/api/users/'+encodeURIComponent(username)+'/password',{password});notify('Password updated.')}catch(e){notify('Password update failed: '+e.message,true)}}async function setUser(username,enabled){try{await userRequest('/api/users/'+encodeURIComponent(username)+'/enabled',{enabled});await users();notify('User '+username+(enabled?' enabled.':' disabled.'))}catch(e){notify('User update failed: '+e.message,true)}}async function deleteUser(username){if(!confirm('Delete '+username+'?'))return;try{await userRequest('/api/users/'+encodeURIComponent(username)+'/delete',{});await users();notify('User '+username+' deleted.')}catch(e){notify('Delete user failed: '+e.message,true)}}async function loadSettings(){try{const r=await fetch('/api/settings',{signal:AbortSignal.timeout(10000)}),j=await r.json();if(!r.ok)throw new Error(j.error||'HTTP '+r.status);const elModeTimeout=document.getElementById('setModeTimeout');if(elModeTimeout)elModeTimeout.value=j.mode_timeout_sec!==undefined?j.mode_timeout_sec:10;const elDefMode=document.getElementById('setDefaultMode');if(elDefMode)elDefMode.value=j.default_mode||'mode-1080p';const elMenuTimeout=document.getElementById('setMenuTimeout');if(elMenuTimeout)elMenuTimeout.value=j.menu_timeout_sec!==undefined?j.menu_timeout_sec:30}catch(e){notify('Settings refresh failed: '+e.message,true)}}async function saveSettings(e){e.preventDefault();try{const body={mode_timeout_sec:Number((document.getElementById('setModeTimeout')||{}).value||10),default_mode:(document.getElementById('setDefaultMode')||{}).value||'mode-1080p',menu_timeout_sec:Number(document.getElementById('setMenuTimeout').value)};const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)}),j=await r.json();if(!r.ok)throw new Error(j.error||'HTTP '+r.status);notify('Settings saved.')}catch(e){notify('Save settings failed: '+e.message,true)}}async function pollStatus(){if(polling)return;clearTimeout(pollTimer);polling=true;let working=false;try{const r=await fetch('/api/status',{signal:AbortSignal.timeout(10000)});if(r.status===401){location.reload();return}if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json(),tasks=Object.entries(j.tasks),s=j.server,a=j.auth||{};document.getElementById('accountName').textContent=a.username||'Signed in';document.getElementById('accountRole').textContent=a.role||'';document.getElementById('accountUsername').textContent=a.username||'';document.getElementById('accountRolePage').textContent=a.role?'('+a.role+')':'';document.querySelectorAll('.rowstate').forEach(el=>{const t=j.tasks[el.dataset.file];el.textContent=t&&t.state==='working'?`${t.progress||0}%: ${t.message}`:'';el.classList.toggle('working',!!t&&t.state==='working');const row=el.closest('tr');if(row){const b=row.querySelector('button');if(b)b.disabled=!!(t&&t.state==='working')}});const actItems=[],activeTasks=[],errorTasks=[];for(const[fn,t]of tasks){if(!t)continue;if(t.state==='working'){activeTasks.push([fn,t]);const pct=t.progress||0;actItems.push(`<div class="task-card task-item working"><div class=task-head><span class=pulse-dot></span><span class=task-name title="${esc(fn)}">${esc(fn)}</span><span class=task-pct>${pct}%</span></div><div class=task-desc title="${esc(t.message||'working')}">${esc(t.message||'working')}</div><div class=task-bar><div class=task-bar-inner style="width:${Math.min(100,Math.max(0,pct))}%"></div></div></div>`);}else if(t.state==='error'){errorTasks.push([fn,t]);actItems.push(`<div class="task-card task-item error"><div class=task-head><span class=task-name title="${esc(fn)}">${esc(fn)}</span><span class="tag bad">Failed</span></div><div class=task-desc title="${esc(t.message||'Failed')}">${esc(t.message||'Failed')}</div></div>`);}}const now=Date.now()/1000;for(const b of(j.boots||[])){const sec=Math.max(0,Math.round(now-(b.time||now)));if(sec<300){const timeStr=sec<60?`${sec}s ago`:`${Math.round(sec/60)}m ago`;actItems.push(`<div class="task-card task-item boot"><div class=task-head><span class=task-name title="${esc(b.label||'Boot')}">Boot: ${esc(b.label||'Client')}</span><span class=task-time>${timeStr}</span></div><div class=task-desc>${esc(b.ip||'')}</div></div>`);}}const badge=document.getElementById('taskBadge');if(badge){if(activeTasks.length){badge.textContent=`${activeTasks.length} active`;badge.className='tag active'}else if(errorTasks.length){badge.textContent=`${errorTasks.length} failed`;badge.className='tag bad'}else{badge.textContent='Idle';badge.className='tag idle'}}const actEl=document.getElementById('activityList');if(actEl){actEl.innerHTML=actItems.length?actItems.slice(0,5).join(''):'<div class=task-empty><span class=idle-dot></span><span>System idle · Ready</span></div>';}if(fetchingIso&&j.tasks[fetchingIso]){const ft=j.tasks[fetchingIso];if(ft.state==='working'){uploadState.hidden=false;uploadState.textContent=`Fetching ${fetchingIso}: ${ft.message}`}else{uploadState.hidden=ft.state==='ready';uploadState.textContent=ft.state==='ready'?`Fetch complete: ${fetchingIso}`:`Fetch failed: ${ft.message}`;document.getElementById('fetchButton').disabled=false;fetchingIso=null}}serviceState.textContent=s.service;playButton.hidden=s.service==='active';isoCount.textContent=s.isos;const size=Number(s.library_size);librarySize.textContent=!Number.isFinite(size)||size<0?'–':size<1024?`${size} B`:size<1024**2?`${(size/1024).toFixed(2)} KiB`:size<1024**3?`${(size/1024**2).toFixed(2)} MiB`:`${(size/1024**3).toFixed(2)} GiB`;profileCount.textContent=s.profiles;document.getElementById('driverList').innerHTML=(j.drivers||[]).map(n=>`<tr><td><strong>${esc(n)}</strong></td><td><button class=delete onclick="deleteDriver('${n}')">Delete</button></td></tr>`).join('')||'<tr><td colspan=2>No driver packages.</td></tr>';uptime.textContent=`${Math.floor(s.uptime/3600)}h`;const bh=document.getElementById('bootHistoryRows');if(bh&&j.boot_events){bh.innerHTML=(j.boot_events.slice(0,25).map(e=>{const dt=new Date(e.timestamp*1000).toLocaleString();return `<tr><td>${esc(dt)}</td><td><code>${esc(e.client_ip)}</code></td><td><span class="tag ${e.stage==='winpe'?'active':e.stage==='transfer'?'idle':'ok'}">${esc(e.stage)}</span></td><td><strong>${esc(e.label)}</strong></td><td><small>${esc(e.details||'')}</small></td></tr>`}).join(''))||'<tr><td colspan=5>No boot history recorded yet.</td></tr>';}log.textContent=s.logs||'No service log entries.';log.scrollTop=0;working=tasks.some(([,t])=>t.state==='working');if(wasWorking&&!working&&!uploading)location.reload();wasWorking=working||(wasWorking&&uploading)}catch(e){serviceState.textContent='Unavailable';log.textContent='Status refresh failed: '+e.message}finally{polling=false;pollTimer=setTimeout(pollStatus,working?1500:5000)}}pollStatus()</script>'''
+            rows_html = ''.join(rows) or '<tr><td colspan=5>No ISOs yet. <a href="#upload">Upload one</a> or pick one from the <a href="#catalog">Catalog</a>.</td></tr>'
+            page = web.render_index(rows_html, ''.join(catalog_rows), ''.join(driver_catalog_rows))
             if getattr(self, 'cookie_auth', False): page=page.replace('<form method=post action=/logout>', f'<form method=post action=/logout><input type=hidden name=csrf value="{csrf}">')
             if getattr(self,'user',{}).get('role','admin')!='admin': page=page.replace('</style>','.admin{display:none!important}</style>',1)
             self.reply(200,page,'text/html; charset=utf-8'); return

@@ -14,6 +14,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY olly_pxe.py dnsmasq-pxe.conf smb-pxe.conf ./
+COPY ollypxe/ /app/ollypxe/
 COPY assets/ /app/assets/
 
 ENV OLLY_PXE_ROOT=/var/lib/olly-pxe \
