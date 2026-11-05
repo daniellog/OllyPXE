@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import ollypxe.web as web
 from ollypxe.util import bounded_run, profile_category, safe_member
-from ollypxe.adapters import boot_script, dracut_cifs_hook_cpio
+from ollypxe.adapters import boot_script, dracut_cifs_hook_cpio, build_debian_loop_hook
 from ollypxe.detector import (
     ARCH_NAMES,
     INSPECT_BYTES,
@@ -877,6 +877,20 @@ def deploy_iso(filename, inject_drivers=False):
                 extract_one(iso, paths[extra_path], target / extra_path)
         if 'arch/version' in paths:
             extract_one(iso, paths['arch/version'], target / 'arch/version')
+    elif kind == 'debian-installer':
+        target = BOOT / slug
+        task(filename, 'working', 'Extracting Debian kernel...', 30)
+        vmlinuz_path = paths.get('install.amd/vmlinuz') or paths.get('install.386/vmlinuz') or paths.get('install/vmlinuz')
+        if not vmlinuz_path:
+            raise ValueError('Debian kernel not found in ISO')
+        extract_one(iso, paths[vmlinuz_path] if vmlinuz_path in paths else vmlinuz_path, target / 'vmlinuz')
+        task(filename, 'working', 'Extracting Debian initrd...', 60)
+        initrd_path = paths.get('install.amd/initrd.gz') or paths.get('install.386/initrd.gz') or paths.get('install/initrd.gz')
+        if not initrd_path:
+            raise ValueError('Debian initrd not found in ISO')
+        extract_one(iso, paths[initrd_path] if initrd_path in paths else initrd_path, target / 'initrd')
+        task(filename, 'working', 'Generating Debian loop hook...', 85)
+        build_debian_loop_hook(iso, paths, target / 'debian-loop-hook.cpio')
     elif kind == 'generic-iso':
         task(filename,'working','Registering direct ISO boot...',75)
     else:

@@ -531,6 +531,19 @@ class VersionDetectionTests(unittest.TestCase):
         self.assertEqual(m['os'], 'Tiny Core Linux')
         self.assertEqual(m['version'], '16.2')
 
+    def test_debian_netinst_detection(self):
+        paths = {
+            'install.amd/vmlinuz': 'install.amd/vmlinuz',
+            'install.amd/initrd.gz': 'install.amd/initrd.gz',
+            '.disk/info': '.disk/info',
+        }
+        info = 'Debian GNU/Linux 13.7.0 "Trixie" - Official amd64 NETINST with firmware 20261105-12:00'
+        m = pxe.detect_meta(paths, {}, lambda i: info if i == '.disk/info' else None)
+        self.assertEqual(m['adapter'], 'debian-installer')
+        self.assertEqual(m['os'], 'Debian')
+        self.assertEqual(m['version'], '13.7.0')
+        self.assertEqual(m['adapter_status'], 'supported-static')
+
     def test_volume_label_reads_pvd(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'x.iso'

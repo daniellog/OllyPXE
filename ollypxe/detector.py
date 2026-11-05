@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ollypxe.util import bounded_run, safe_member
 
-SCAN_VERSION = 7
+SCAN_VERSION = 8
 SCAN_LOCK = threading.Lock()
 INSPECT_BYTES = 512 * 1024 * 1024
 WIM_MAGIC = b'MSWIM\0\0\0'
@@ -363,6 +363,11 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         ('boot/x86_64/loader/linux' in paths and 'boot/x86_64/loader/initrd' in paths)
     )
     has_archiso = any(k.endswith(('/airootfs.sfs', '/airootfs.erofs')) for k in paths) and any(k.startswith('arch/boot/') and 'vmlinuz' in k for k in paths)
+    has_debian_installer = (
+        ('install.amd/vmlinuz' in paths and 'install.amd/initrd.gz' in paths) or
+        ('install.386/vmlinuz' in paths and 'install.386/initrd.gz' in paths) or
+        ('install/vmlinuz' in paths and 'install/initrd.gz' in paths)
+    )
     if 'sources/boot.wim' in paths and 'setup.exe' in paths:
         meta['adapter'] = 'windows'
     elif all(k in paths for k in ('boot/linux26', 'boot/initrd.img', 'pbs-installer.squashfs')):
@@ -379,6 +384,8 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         meta['adapter'] = 'dracut-cifs'
     elif has_archiso:
         meta['adapter'] = 'archiso'
+    elif has_debian_installer:
+        meta['adapter'] = 'debian-installer'
     layout_adapter = meta['adapter']
     meta.update(media_capability_fn(paths, read, scripts or {}, notes or []))
     meta['adapter_status'] = 'candidate-needs-validation'
@@ -396,6 +403,9 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         meta['archisobasedir'] = basedir
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Archiso native HTTP netboot via archiso_http_srv.')
         meta['evidence'].append('archiso layout with airootfs and kernel: direct iPXE boot via archiso_http_srv')
+    elif layout_adapter == 'debian-installer':
+        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Debian debian-installer netinst with loop-mounted ISO.')
+        meta['evidence'].append('install.amd/{vmlinuz,initrd.gz}: debian-installer netinst layout')
     else:
         meta['adapter'] = 'generic-iso'
         if layout_adapter == 'unsupported':
@@ -403,7 +413,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     meta['boot_verification'] = 'Not hardware-verified by static inspection'
     if layout_adapter == 'clonezilla-live' and meta['adapter'] == 'clonezilla-live':
         meta['evidence'].append('syslinux/isolinux.cfg: KMS live/vmlinuz entry (default fallback); interactive Clonezilla args preserved, initrd path replaced for PXE')
-    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs', 'archiso') else 'generic-iso'
+    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs', 'archiso', 'debian-installer') else 'generic-iso'
 
     info = read('.disk/info') if '.disk/info' in paths else None
     treeinfo = read('.treeinfo') if '.treeinfo' in paths else None
@@ -549,7 +559,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
             meta['minimum_client_version'] = mb.group(1)
 
     if meta['os'] == 'unknown':
-        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows', 'archiso': 'Arch Linux'}.get(meta['adapter'])
+        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows', 'archiso': 'Arch Linux', 'debian-installer': 'Debian'}.get(meta['adapter'])
         if layout_os:
             meta['os'] = layout_os
             if meta['source'] == 'none': meta['source'] = 'layout'

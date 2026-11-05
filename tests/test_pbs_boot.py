@@ -50,6 +50,27 @@ class BootTests(unittest.TestCase):
         self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz-lts', script_lts)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd-lts', script_lts)
 
+    def test_debian_installer_boot_script(self):
+        profile = {'kind': 'debian-installer', 'slug': 'debian-13', 'filename': 'debian-13.iso'}
+        script = pxe.boot_script(profile)
+        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/debian-13/vmlinuz', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/debian-13/initrd || goto failed', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/debian-13/debian-loop-hook.cpio || goto failed', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/isos/debian-13.iso /debian.iso || goto failed', script)
+        self.assertIn('boot || goto failed', script)
+
+    def test_make_cpio(self):
+        from ollypxe.adapters import make_cpio
+        entries = [
+            ('testdir', b'', 0o040755),
+            ('testdir/test.txt', b'hello world\n', 0o100644),
+        ]
+        data = make_cpio(entries)
+        self.assertTrue(data.startswith(b'070701'))
+        self.assertIn(b'testdir/test.txt', data)
+        self.assertIn(b'hello world\n', data)
+        self.assertIn(b'TRAILER!!!', data)
+
     def test_bootfiles_archiso_route(self):
         from urllib.error import HTTPError
         with tempfile.TemporaryDirectory() as directory:

@@ -1,10 +1,16 @@
 """OllyPXE boot adapters and iPXE script generation."""
 
 import io
+import logging
+import lzma
 import os
+from pathlib import Path
+import subprocess
 import sys
+import tarfile
 from urllib.parse import quote
 
+LOG = logging.getLogger('olly-pxe')
 _DRACUT_HOOK_CPIO = None
 
 
@@ -37,6 +43,9 @@ def boot_script(profile):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+    if profile['kind'] == 'debian-installer':
+        args = profile.get('args', 'vga=788 preseed/early_command="insmod /loop.ko; mkdir -p /cdrom; mount -t iso9660 -o loop /debian.iso /cdrom" --- quiet')
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/bootfiles/{slug}/debian-loop-hook.cpio || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /debian.iso || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'archiso':
         basedir = profile.get('archisobasedir', 'arch')
         default_args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G'
@@ -162,11 +171,12 @@ fi
 : > "$hookdir"/initqueue/work
 '''
 
+
+def make_cpio(entries):
+    """Serialize list of (path, data_bytes, mode) tuples into new-style portable CPIO format."""
     out = io.BytesIO()
     ino = 1
-
-    def write_entry(path, data, mode):
-        nonlocal ino
+    for path, data, mode in entries:
         path_b = path.encode('utf-8') + b'\0'
         namesize = len(path_b)
         filesize = len(data)
@@ -184,21 +194,6 @@ fi
                 out.write(b'\0' * (4 - (filesize % 4)))
         ino += 1
 
-    dirs = [
-        'var',
-        'var/lib',
-        'var/lib/dracut',
-        'var/lib/dracut/hooks',
-        'var/lib/dracut/hooks/initqueue',
-        'var/lib/dracut/hooks/initqueue/online',
-        'var/lib/dracut/hooks/initqueue/settled',
-    ]
-    for d in dirs:
-        write_entry(d, b'', 0o040755)
-
-    write_entry('var/lib/dracut/hooks/initqueue/online/01-cifs-iso.sh', script, 0o100755)
-    write_entry('var/lib/dracut/hooks/initqueue/settled/01-cifs-iso.sh', script, 0o100755)
-
     trailer = b'TRAILER!!!\0'
     hdr = f"0707010000000000000000000000000000000000000001000000000000000000000000000000000000000000000000{len(trailer):08x}00000000".encode('ascii')
     out.write(hdr)
@@ -210,5 +205,169 @@ fi
     if pad:
         out.write(b'\0' * pad)
 
-    _DRACUT_HOOK_CPIO = out.getvalue()
+    return out.getvalue()
+
+
+def dracut_cifs_hook_cpio():
+    global _DRACUT_HOOK_CPIO
+    if _DRACUT_HOOK_CPIO is not None:
+        return _DRACUT_HOOK_CPIO
+
+    script = b'''#!/bin/sh
+type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
+type info >/dev/null 2>&1 || info() { echo "$@"; }
+type warn >/dev/null 2>&1 || warn() { echo "$@" >&2; }
+
+[ -e /run/cifs-iso-attached ] && exit 0
+
+cifsiso=$(getarg cifsiso=)
+[ -z "$cifsiso" ] && exit 0
+
+share="${cifsiso%/*}"
+isofile="${cifsiso##*/}"
+
+if ! grep -q " /run/cifs-iso " /proc/mounts 2>/dev/null; then
+    mkdir -p /run/cifs-iso
+    if ! mount.cifs "$share" /run/cifs-iso -o ro,guest,vers=3.0,sec=none 2>/dev/null; then
+        if ! mount.cifs "$share" /run/cifs-iso -o ro,guest 2>/dev/null; then
+            exit 1
+        fi
+    fi
+fi
+
+isopath="/run/cifs-iso/$isofile"
+if [ ! -f "$isopath" ]; then
+    warn "OllyPXE: ISO $isofile not found in $share"
+    exit 1
+fi
+
+modprobe loop 2>/dev/null || true
+loopdev=$(losetup -j "$isopath" 2>/dev/null | while IFS=: read -r dev _; do echo "$dev"; break; done)
+if [ -z "$loopdev" ]; then
+    loopdev=$(losetup -f --show -r "$isopath")
+fi
+
+if [ -z "$loopdev" ]; then
+    warn "OllyPXE: losetup failed for $isopath"
+    exit 1
+fi
+
+info "OllyPXE: Attached $isopath as $loopdev"
+: > /run/cifs-iso-attached
+
+vol=$(blkid -s LABEL -o value "$loopdev" 2>/dev/null)
+if [ -z "$vol" ]; then
+    vol=$(getarg CDLABEL=)
+fi
+if [ -z "$vol" ]; then
+    vol=$(getarg root=)
+    case "$vol" in
+        *CDLABEL=*) vol=${vol#*CDLABEL=} ;;
+        *LABEL=*) vol=${vol#*LABEL=} ;;
+        *) vol="" ;;
+    esac
+fi
+if [ -n "$vol" ]; then
+    mkdir -p /dev/disk/by-label
+    ln -sf "$loopdev" "/dev/disk/by-label/$vol"
+fi
+
+udevadm trigger --action=change "$loopdev" 2>/dev/null || true
+udevadm settle 2>/dev/null || true
+
+if [ ! -b /dev/mapper/live-rw ]; then
+    if [ -x /sbin/dmsquash-live-root ]; then
+        /sbin/dmsquash-live-root "$loopdev" || true
+    elif [ -x /usr/bin/dmsquash-live-root ]; then
+        /usr/bin/dmsquash-live-root "$loopdev" || true
+    fi
+fi
+
+[ -n "$job" ] && rm -f -- "$job"
+: > "$hookdir"/initqueue/work
+'''
+    dirs = [
+        'var',
+        'var/lib',
+        'var/lib/dracut',
+        'var/lib/dracut/hooks',
+        'var/lib/dracut/hooks/initqueue',
+        'var/lib/dracut/hooks/initqueue/online',
+        'var/lib/dracut/hooks/initqueue/settled',
+    ]
+    entries = [(d, b'', 0o040755) for d in dirs]
+    entries.append(('var/lib/dracut/hooks/initqueue/online/01-cifs-iso.sh', script, 0o100755))
+    entries.append(('var/lib/dracut/hooks/initqueue/settled/01-cifs-iso.sh', script, 0o100755))
+
+    _DRACUT_HOOK_CPIO = make_cpio(entries)
     return _DRACUT_HOOK_CPIO
+
+
+def build_debian_loop_hook(iso_path, paths, target_file):
+    """Build a CPIO containing loop.ko from the ISO's udeb packages and startup mount hook."""
+    udeb_key = next((paths[p] for p in paths if 'loop-modules-' in p and p.endswith('.udeb')), None)
+    loop_ko = b''
+    kmod_subpath = None
+    if udeb_key:
+        try:
+            res = subprocess.run(['7z', 'e', '-so', str(iso_path), udeb_key], capture_output=True, check=True)
+            udeb_data = res.stdout
+            if udeb_data[:8] == b'!<arch>\n':
+                pos = 8
+                data_tar = None
+                while pos < len(udeb_data):
+                    header = udeb_data[pos:pos+60]
+                    if len(header) < 60:
+                        break
+                    name = header[:16].decode('ascii', errors='ignore').strip().rstrip('/')
+                    size = int(header[48:58].decode('ascii', errors='ignore').strip())
+                    pos += 60
+                    if name.startswith('data.tar'):
+                        data_tar = udeb_data[pos:pos+size]
+                        break
+                    pos += size
+                    if pos % 2:
+                        pos += 1
+                if data_tar:
+                    with tarfile.open(fileobj=io.BytesIO(data_tar), mode='r:*') as tar:
+                        for m in tar.getmembers():
+                            if 'loop.ko' in m.name:
+                                f = tar.extractfile(m)
+                                if f:
+                                    raw = f.read()
+                                    if m.name.endswith('.xz'):
+                                        raw = lzma.decompress(raw)
+                                    loop_ko = raw
+                                    kmod_subpath = m.name.lstrip('./')
+                                    if kmod_subpath.endswith('.xz'):
+                                        kmod_subpath = kmod_subpath[:-3]
+                                    break
+        except Exception as e:
+            LOG.warning('Failed to extract loop.ko from debian udeb: %s', e)
+
+    startup_script = b'''#!/bin/sh
+if [ -f /debian.iso ]; then
+    insmod /loop.ko 2>/dev/null || modprobe loop 2>/dev/null || true
+    mkdir -p /cdrom
+    mount -t iso9660 -o loop /debian.iso /cdrom || true
+fi
+'''
+    entries = [
+        ('usr', b'', 0o040755),
+        ('usr/lib', b'', 0o040755),
+        ('usr/lib/debian-installer-startup.d', b'', 0o040755),
+        ('usr/lib/debian-installer-startup.d/S05mount-iso', startup_script, 0o100755),
+    ]
+    if loop_ko:
+        entries.append(('loop.ko', loop_ko, 0o100644))
+        if kmod_subpath:
+            parts = kmod_subpath.split('/')
+            cur = ''
+            for p in parts[:-1]:
+                cur = f"{cur}/{p}" if cur else p
+                entries.append((cur, b'', 0o040755))
+            entries.append((kmod_subpath, loop_ko, 0o100644))
+
+    cpio_bytes = make_cpio(entries)
+    Path(target_file).parent.mkdir(parents=True, exist_ok=True)
+    Path(target_file).write_bytes(cpio_bytes)
