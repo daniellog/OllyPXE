@@ -39,6 +39,7 @@ class BootTests(unittest.TestCase):
         script = pxe.boot_script(profile)
         self.assertIn(f'archiso_http_srv=http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/', script)
         self.assertIn('archisobasedir=arch', script)
+        self.assertIn('BOOTIF=01-${netX/mac:hexhyp}', script)
         self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz', script)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd', script)
         self.assertNotIn('vmlinuz-lts', script)

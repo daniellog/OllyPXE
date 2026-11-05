@@ -39,7 +39,7 @@ def boot_script(profile):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'archiso':
         basedir = profile.get('archisobasedir', 'arch')
-        default_args = f'ip=dhcp archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G'
+        default_args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G'
         args = profile.get('args', default_args)
         has_lts = profile.get('has_lts', False)
         title = profile.get('title') or slug
