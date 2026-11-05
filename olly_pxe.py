@@ -1757,11 +1757,13 @@ def boot_cell(name, p):
             f'<details class=tech><summary>Technical details</summary>'
             f'<table class="boot-method"><caption>Boot method and detection evidence</caption><tbody>{rows}</tbody></table></details></td>')
 
-def kick_scan(filename):
+def kick_scan(filename, force=False):
     with LOCK:
-        if TASKS.get(filename,{}).get('state')=='working': return
-        TASKS[filename]={'state':'working','message':'Queued scan'}
-    threading.Thread(target=scan_worker,args=(filename,),daemon=True).start()
+        cur = TASKS.get(filename, {})
+        if not force and cur.get('state') == 'working' and cur.get('message') != 'Download complete, queuing scan...':
+            return
+        TASKS[filename] = {'state': 'working', 'message': 'Queued scan'}
+    threading.Thread(target=scan_worker, args=(filename,), daemon=True).start()
 
 def docker_logs(host=None, tail=100, limit=16000):
     """Read this container's own json-file log (newest first) without the Docker socket."""
@@ -2637,7 +2639,7 @@ class App(BaseHTTPRequestHandler):
                 threading.Thread(target=import_worker,args=(filename, bool(body.get('inject_drivers'))),daemon=True).start()
                 self.reply(202,json.dumps(TASKS[filename]),'application/json')
             elif path=='/api/scan':
-                event('Scan requested', filename); kick_scan(filename); self.reply(202,json.dumps(TASKS[filename]),'application/json')
+                event('Scan requested', filename); kick_scan(filename, force=True); self.reply(202,json.dumps(TASKS[filename]),'application/json')
             elif path=='/api/toggle':
                 with LOCK:
                     items=profiles(); p=next((p for p in items if p['filename']==filename),None)

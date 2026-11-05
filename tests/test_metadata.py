@@ -582,6 +582,23 @@ class FetchUrlTests(unittest.TestCase):
             finally:
                 server.shutdown(); thread.join(); server.server_close()
 
+    def test_kick_scan_transitions_after_download(self):
+        with mock.patch.object(pxe.threading, 'Thread') as mock_thread:
+            # 1. When task is in "Download complete, queuing scan...", kick_scan starts thread
+            pxe.TASKS['test.iso'] = {'state': 'working', 'message': 'Download complete, queuing scan...', 'progress': 100}
+            pxe.kick_scan('test.iso')
+            mock_thread.assert_called_once_with(target=pxe.scan_worker, args=('test.iso',), daemon=True)
+            self.assertEqual(pxe.TASKS['test.iso']['message'], 'Queued scan')
+
+            # 2. When task is already working (e.g. Queued scan or scanning), kick_scan does not re-trigger
+            mock_thread.reset_mock()
+            pxe.kick_scan('test.iso')
+            mock_thread.assert_not_called()
+
+            # 3. When force=True, kick_scan triggers regardless of working state
+            pxe.kick_scan('test.iso', force=True)
+            mock_thread.assert_called_once_with(target=pxe.scan_worker, args=('test.iso',), daemon=True)
+
     def test_fetch_rejects_bad_urls(self):
         for url in ('file:///tmp/x.iso', 'ftp://host/x.iso', 'http://host/notiso', ''):
             with self.subTest(url=url), mock.patch.object(pxe, 'iso_names', return_value=[]), self.assertRaises(ValueError):
