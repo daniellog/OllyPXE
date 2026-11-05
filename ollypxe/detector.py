@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ollypxe.util import bounded_run, safe_member
 
-SCAN_VERSION = 6
+SCAN_VERSION = 7
 SCAN_LOCK = threading.Lock()
 INSPECT_BYTES = 512 * 1024 * 1024
 WIM_MAGIC = b'MSWIM\0\0\0'
