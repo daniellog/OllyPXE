@@ -363,10 +363,9 @@ class BootTests(unittest.TestCase):
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         custom_settings = {
-            'mode_timeout_ms': 5000,
+            'mode_timeout_sec': 5,
             'default_mode': 'mode-low',
-            'menu_timeout_ms': 15000,
-            'default_entry': 'iso-pbs',
+            'menu_timeout_sec': 15,
         }
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(pxe, 'profiles', return_value=[profile]), \
@@ -381,8 +380,8 @@ class BootTests(unittest.TestCase):
                 self.assertIn('Display mode (boots 1024x768 default in 5s):', menu)
                 self.assertIn('item --key 2 mode-low    [2] OllyPXE Lower Resolution Menu (1024x768) (Default)', menu)
                 self.assertIn('choose --timeout 5000 --default mode-low display_mode || goto mode-low', menu)
-                self.assertIn('choose --default iso-pbs --timeout 15000 selected || goto iso-pbs', menu)
-                self.assertIn('item iso-pbs PBS (default)', menu)
+                self.assertIn('choose --default local --timeout 15000 selected || goto local', menu)
+                self.assertIn('item --key l local Boot local HDD / SSD (default)', menu)
             finally:
                 server.shutdown()
                 thread.join()

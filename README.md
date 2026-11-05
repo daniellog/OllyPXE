@@ -144,15 +144,9 @@ Persistent iPXE boot console configuration managed via Web UI (`#settings`) or `
 
 | Setting | Default | Purpose |
 | :--- | :--- | :--- |
-| `mode_timeout_ms` | `10000` | Display mode menu selection countdown in milliseconds (10s). |
+| `mode_timeout_sec` | `10` | Display mode menu selection countdown in seconds (10s). |
 | `default_mode` | `mode-1080p` | Default display mode (`mode-1080p`, `mode-low`, `mode-text`). |
-| `menu_timeout_ms` | `30000` | Main boot menu selection countdown in milliseconds (30s). |
-| `default_entry` | `local` | Default boot entry identifier (`local`, `firmware`, or ISO slug). |
-| `menu_resolution` | *(empty)* | Fallback resolution for legacy BIOS consoles (e.g. `1024x768`). |
-| `colour_depth` | *(empty)* | Console colour depth (0-32). |
-| `menu_colour` | *(empty)* | Hex menu background colour (`0xRRGGBB`). |
-| `highlight_colour` | *(empty)* | Hex menu selection highlight colour (`0xRRGGBB`). |
-| `text_colour` | *(empty)* | Hex menu text colour (`0xRRGGBB`). |
+| `menu_timeout_sec` | `30` | Main boot menu selection countdown in seconds (30s). Default boot target is local HDD / SSD. |
 
 ---
 

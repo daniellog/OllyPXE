@@ -256,7 +256,7 @@ class SecurityTests(unittest.TestCase):
             pxe.create_user('read-only', 'read-only-password', role='user')
             admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
             user = 'Basic ' + base64.b64encode(b'read-only:read-only-password').decode()
-            body = json.dumps({'menu_timeout_ms': 60000, 'mode_timeout_ms': 5000, 'default_mode': 'mode-low', 'default_entry': 'firmware'})
+            body = json.dumps({'menu_timeout_sec': 60, 'mode_timeout_sec': 5, 'default_mode': 'mode-low'})
             conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
             conn.request('POST', '/api/settings', body, {'Content-Type': 'application/json', 'Authorization': user})
             response = conn.getresponse(); self.assertEqual(response.status, 403); response.read(); conn.close()
@@ -265,15 +265,13 @@ class SecurityTests(unittest.TestCase):
             response = conn.getresponse(); result = response.read(); conn.close()
             self.assertEqual(response.status, 200)
             saved = json.loads(result)
-            self.assertEqual(saved['menu_timeout_ms'], 60000)
-            self.assertEqual(saved['mode_timeout_ms'], 5000)
+            self.assertEqual(saved['menu_timeout_sec'], 60)
+            self.assertEqual(saved['mode_timeout_sec'], 5)
             self.assertEqual(saved['default_mode'], 'mode-low')
-            self.assertEqual(saved['default_entry'], 'firmware')
             disk = json.loads((Path(directory) / 'settings.json').read_text())
-            self.assertEqual(disk['menu_timeout_ms'], 60000)
-            self.assertEqual(disk['mode_timeout_ms'], 5000)
+            self.assertEqual(disk['menu_timeout_sec'], 60)
+            self.assertEqual(disk['mode_timeout_sec'], 5)
             self.assertEqual(disk['default_mode'], 'mode-low')
-            self.assertEqual(disk['default_entry'], 'firmware')
 
     def test_settings_cookie_post_requires_csrf(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -284,7 +282,7 @@ class SecurityTests(unittest.TestCase):
             conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
             conn.request('POST', '/login', 'username=olly-admin&password=local-admin-password', {'Content-Type': 'application/x-www-form-urlencoded'})
             response = conn.getresponse(); cookie = dict(response.getheaders())['Set-Cookie'].split(';', 1)[0]; response.read()
-            body = json.dumps({'menu_timeout_ms': 60000})
+            body = json.dumps({'menu_timeout_sec': 60})
             conn.request('POST', '/api/settings', body, {'Content-Type': 'application/json', 'Cookie': cookie})
             response = conn.getresponse(); self.assertEqual(response.status, 403); response.read(); conn.close()
 
@@ -296,14 +294,10 @@ class SecurityTests(unittest.TestCase):
             pxe.create_user('olly-admin', 'local-admin-password')
             admin = 'Basic ' + base64.b64encode(b'olly-admin:local-admin-password').decode()
             for payload, error in (
-                ({'mode_timeout_ms': -5}, '0-3600000'),
-                ({'mode_timeout_ms': 99999999}, '0-3600000'),
+                ({'mode_timeout_sec': -5}, '0-3600 seconds'),
+                ({'mode_timeout_sec': 99999999}, '0-3600 seconds'),
                 ({'default_mode': 'mode-invalid'}, 'must be one of'),
-                ({'default_entry': 'invalid;entry'}, 'valid identifier'),
-                ({'menu_timeout_ms': 99999999}, '0-3600000'),
-                ({'menu_resolution': 'banana'}, 'WIDTHxHEIGHT'),
-                ({'colour_depth': '99'}, '0-32'),
-                ({'menu_colour': 'red'}, '0xRRGGBB'),
+                ({'menu_timeout_sec': 99999999}, '0-3600 seconds'),
             ):
                 with self.subTest(payload=payload):
                     conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
