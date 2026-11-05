@@ -347,9 +347,10 @@ def build_debian_loop_hook(iso_path, paths, target_file):
 
     startup_script = b'''#!/bin/sh
 if [ -f /debian.iso ]; then
-    insmod /loop.ko 2>/dev/null || modprobe loop 2>/dev/null || true
+    [ -f /loop.ko ] && insmod /loop.ko 2>/dev/null
+    modprobe loop 2>/dev/null || true
     mkdir -p /cdrom
-    mount -t iso9660 -o loop /debian.iso /cdrom || true
+    mount -t iso9660 -o loop,ro /debian.iso /cdrom 2>/dev/null || true
 fi
 '''
     entries = [
@@ -361,12 +362,16 @@ fi
     if loop_ko:
         entries.append(('loop.ko', loop_ko, 0o100644))
         if kmod_subpath:
-            parts = kmod_subpath.split('/')
+            mod_path = kmod_subpath
+            if mod_path.startswith('lib/'):
+                mod_path = 'usr/' + mod_path
+            parts = mod_path.split('/')
             cur = ''
             for p in parts[:-1]:
                 cur = f"{cur}/{p}" if cur else p
-                entries.append((cur, b'', 0o040755))
-            entries.append((kmod_subpath, loop_ko, 0o100644))
+                if cur not in ('usr', 'usr/lib'):
+                    entries.append((cur, b'', 0o040755))
+            entries.append((mod_path, loop_ko, 0o100644))
 
     cpio_bytes = make_cpio(entries)
     Path(target_file).parent.mkdir(parents=True, exist_ok=True)
