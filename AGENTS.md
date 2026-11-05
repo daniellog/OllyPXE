@@ -153,7 +153,7 @@ The project enforces zero-external-pip dependencies at runtime, but uses standar
 | **Linux Mint 22.3 Cinnamon** | `casper-cifs` | Verified | Verified Casper CIFS loopback boot to live desktop. |
 | **Fedora Workstation 44** | `dracut-cifs` | Verified | Extended layout parser to support `boot/x86_64/loader/{linux,initrd}` and `liveos/squashfs.img`. |
 | **Bazzite Deck / AMD** | `dracut-cifs` | Verified | Verified Dracut CIFS live boot adapter. |
-| **Debian 13.7.0 Netinst** | `debian-installer` | Verified | Verified netinst kernel/initrd boot to installer menu. |
+| **Debian 13.7.0 Netinst** | `debian-installer` | Verified | Verified boot via loop hook CPIO injection (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`). Preserves merged `/usr`, auto-mounts ISO to `/cdrom`, passes `cdrom-detect`, configures DHCP, and reaches installer hostname setup. |
 | **Windows 11 (25H2 x64)** | `windows` (wimboot) | Verified | Wimboot with VirtIO driver injection (`netkvm`, `vioscsi`, `viostor`). `startup.bat` uses `find` for IPv4 carrier detection and mounts `\\192.0.2.53\isos` to `Z:` automatically, launching Windows Setup GUI unattended. |
 | **CachyOS Desktop Linux (260809)** | `archiso` | Verified | Verified HTTP boot with `BOOTIF=01-${netX/mac:hexhyp}` for interface DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP and launching KDE Plasma session. |
 
