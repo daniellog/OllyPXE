@@ -37,6 +37,49 @@ def boot_script(profile):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+    if profile['kind'] == 'archiso':
+        basedir = profile.get('archisobasedir', 'arch')
+        default_args = f'ip=dhcp archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G'
+        args = profile.get('args', default_args)
+        has_lts = profile.get('has_lts', False)
+        title = profile.get('title') or slug
+        items = ['item default Boot (Default Kernel)']
+        if has_lts:
+            items.append('item lts Boot (LTS Kernel)')
+        items.append('item nomodeset Boot (Safe Graphics - nomodeset)')
+        lines = [
+            '#!ipxe',
+            ':menu',
+            f'menu {title}',
+            *items,
+            'choose --default default --timeout 10000 target || goto default',
+            'goto ${target}',
+            '',
+            ':default',
+            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',
+            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
+            'boot || goto failed',
+        ]
+        if has_lts:
+            lines.extend([
+                '',
+                ':lts',
+                f'kernel {base}/bootfiles/{slug}/vmlinuz-lts {args} || goto failed',
+                f'initrd {base}/bootfiles/{slug}/initrd-lts || goto failed',
+                'boot || goto failed',
+            ])
+        lines.extend([
+            '',
+            ':nomodeset',
+            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} nomodeset || goto failed',
+            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
+            'boot || goto failed',
+            '',
+            ':failed',
+            'shell',
+            '',
+        ])
+        return '\n'.join(lines)
     return '\n'.join(['#!ipxe', f'kernel {base}/assets/wimboot || goto failed', f'initrd {base}/windows/{slug}/winpeshl.ini winpeshl.ini || goto failed', f'initrd {base}/windows/{slug}/startup.bat startup.bat || goto failed', f'initrd {base}/windows/{slug}/boot/bcd BCD || goto failed', f'initrd {base}/windows/{slug}/boot/boot.sdi boot.sdi || goto failed', f'initrd {base}/windows/{slug}/sources/boot.wim boot.wim || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
 
 

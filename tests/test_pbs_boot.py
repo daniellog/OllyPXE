@@ -34,6 +34,47 @@ class BootTests(unittest.TestCase):
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/assets/dracut-cifs-hook.cpio || goto failed', script)
         self.assertIn('boot || goto failed', script)
 
+    def test_archiso_boot_script(self):
+        profile = {'kind': 'archiso', 'slug': 'cachyos', 'filename': 'cachyos.iso', 'title': 'CachyOS'}
+        script = pxe.boot_script(profile)
+        self.assertIn(f'archiso_http_srv=http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/', script)
+        self.assertIn('archisobasedir=arch', script)
+        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd', script)
+        self.assertNotIn('vmlinuz-lts', script)
+
+        profile_lts = {'kind': 'archiso', 'slug': 'cachyos', 'filename': 'cachyos.iso', 'title': 'CachyOS', 'has_lts': True}
+        script_lts = pxe.boot_script(profile_lts)
+        self.assertIn('item lts Boot (LTS Kernel)', script_lts)
+        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz-lts', script_lts)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd-lts', script_lts)
+
+    def test_bootfiles_archiso_route(self):
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sub = root / 'cachyos' / 'arch' / 'x86_64'
+            sub.mkdir(parents=True)
+            (sub / 'airootfs.sfs').write_bytes(b'test-sfs-payload')
+            (root / 'cachyos' / 'vmlinuz').write_bytes(b'kernel-bytes')
+            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            with patch.object(pxe, 'BOOT', root):
+                thread.start()
+                try:
+                    base = f'http://127.0.0.1:{server.server_port}/bootfiles/'
+                    self.assertEqual(urlopen(base + 'cachyos/vmlinuz').read(), b'kernel-bytes')
+                    self.assertEqual(urlopen(base + 'cachyos/arch/x86_64/airootfs.sfs').read(), b'test-sfs-payload')
+                    req = urllib.request.Request(base + 'cachyos/arch/x86_64/airootfs.sfs', headers={'Range': 'bytes=0-3'})
+                    resp = urlopen(req)
+                    self.assertEqual(resp.status, 206)
+                    self.assertEqual(resp.read(), b'test')
+                    for bad in ('cachyos/../vmlinuz', 'cachyos/../../etc/passwd', 'cachyos/../arch/x86_64/airootfs.sfs'):
+                        with self.assertRaises(HTTPError):
+                            urlopen(base + bad)
+                finally:
+                    server.shutdown(); thread.join(); server.server_close()
+
     def test_dracut_cifs_cpio_hook(self):
         data = pxe.dracut_cifs_hook_cpio()
         self.assertTrue(data.startswith(b'070701'))

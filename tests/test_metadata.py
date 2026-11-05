@@ -56,6 +56,19 @@ FIXTURES = {
         'header': {'volume':'PVE'},
         'files': {'.disk/info':"RELEASE='9.2'\nISORELEASE='1'\nISONAME='proxmox-ve'\nPRODUCT='pve'\nPRODUCTLONG='Proxmox VE'\n"},
     },
+    'cachyos': {
+        'paths': {
+            'arch/boot/x86_64/vmlinuz-linux-cachyos': 'arch/boot/x86_64/vmlinuz-linux-cachyos',
+            'arch/boot/x86_64/initramfs-linux-cachyos.img': 'arch/boot/x86_64/initramfs-linux-cachyos.img',
+            'arch/boot/x86_64/vmlinuz-linux-cachyos-lts': 'arch/boot/x86_64/vmlinuz-linux-cachyos-lts',
+            'arch/boot/x86_64/initramfs-linux-cachyos-lts.img': 'arch/boot/x86_64/initramfs-linux-cachyos-lts.img',
+            'arch/x86_64/airootfs.sfs': 'arch/x86_64/airootfs.sfs',
+            'arch/x86_64/airootfs.sha512': 'arch/x86_64/airootfs.sha512',
+            'arch/version': 'arch/version',
+        },
+        'header': {'volume': 'COS_202608'},
+        'files': {'arch/version': '2026.08.09\n'},
+    },
 }
 
 
@@ -127,6 +140,17 @@ class DetectTests(unittest.TestCase):
         self.assertEqual(m['version'], '44')
         self.assertEqual(m['source'], 'volume-label')
         self.assertEqual(m['confidence'], 'medium')
+
+    def test_cachyos_archiso_adapter(self):
+        m = detect('cachyos')
+        self.assertEqual(m['adapter'], 'archiso')
+        self.assertEqual(m['adapter_status'], 'supported-static')
+        self.assertFalse(m['injection'])
+        self.assertEqual(m['injection_state'], 'not-required')
+        self.assertEqual(m['os'], 'CachyOS')
+        self.assertEqual(m['version'], '2026.08.09')
+        self.assertEqual(m['archisobasedir'], 'arch')
+        self.assertIn('airootfs', m['evidence'][0])
 
     def test_unknown_volume_label_falls_back_to_generic(self):
         m = detect('unknown')

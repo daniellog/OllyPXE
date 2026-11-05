@@ -846,6 +846,37 @@ def deploy_iso(filename, inject_drivers=False):
         task(filename,'working','Extracting Dracut initrd...',75)
         initrd_path = paths.get('images/pxeboot/initrd.img') or paths.get('boot/x86_64/loader/initrd')
         extract_one(iso, initrd_path, target/'initrd')
+    elif kind == 'archiso':
+        target = BOOT / slug
+        task(filename, 'working', 'Extracting Archiso kernel...', 30)
+        k_list = [p for p in paths if p.startswith('arch/boot/') and 'vmlinuz' in p]
+        i_list = [p for p in paths if p.startswith('arch/boot/') and ('initramfs' in p or 'initrd' in p)]
+        default_k = next((p for p in k_list if 'lts' not in p.lower()), k_list[0] if k_list else None)
+        default_i = next((p for p in i_list if 'lts' not in p.lower() and 'fallback' not in p.lower()), i_list[0] if i_list else None)
+        if not default_k or not default_i:
+            raise ValueError('Archiso kernel or initramfs not found in ISO')
+        extract_one(iso, paths[default_k], target / 'vmlinuz')
+        task(filename, 'working', 'Extracting Archiso initramfs...', 50)
+        extract_one(iso, paths[default_i], target / 'initrd')
+        lts_k = next((p for p in k_list if 'lts' in p.lower()), None)
+        lts_i = next((p for p in i_list if 'lts' in p.lower() and 'fallback' not in p.lower()), None)
+        has_lts = False
+        if lts_k and lts_i:
+            task(filename, 'working', 'Extracting Archiso LTS kernel...', 65)
+            extract_one(iso, paths[lts_k], target / 'vmlinuz-lts')
+            extract_one(iso, paths[lts_i], target / 'initrd-lts')
+            has_lts = True
+        task(filename, 'working', 'Extracting airootfs filesystem...', 80)
+        airootfs = next((p for p in paths if p.endswith(('/airootfs.sfs', '/airootfs.erofs'))), None)
+        if not airootfs:
+            raise ValueError('Archiso airootfs image not found in ISO')
+        extract_one(iso, paths[airootfs], target / airootfs)
+        for extra in ('airootfs.sha512', 'airootfs.sfs.sha512', 'airootfs.sig', 'airootfs.sfs.sig'):
+            extra_path = next((p for p in paths if p.endswith('/' + extra)), None)
+            if extra_path:
+                extract_one(iso, paths[extra_path], target / extra_path)
+        if 'arch/version' in paths:
+            extract_one(iso, paths['arch/version'], target / 'arch/version')
     elif kind == 'generic-iso':
         task(filename,'working','Registering direct ISO boot...',75)
     else:
@@ -854,6 +885,9 @@ def deploy_iso(filename, inject_drivers=False):
     if injected: profile['inject_drivers'] = True
     if kind == 'clonezilla-live': profile['args'] = meta['boot_args']
     if kind == 'dracut-cifs': profile['volume'] = meta.get('volume') or 'Bazzite-Live'
+    if kind == 'archiso':
+        if has_lts: profile['has_lts'] = True
+        if meta.get('archisobasedir'): profile['archisobasedir'] = meta['archisobasedir']
     with LOCK:
         save([p for p in profiles() if p['slug'] != slug] + [profile])
         items = metadata(); items[filename] = meta; save_metadata(items)
@@ -1550,12 +1584,19 @@ class App(BaseHTTPRequestHandler):
                 self.send_error(404)
             return
         if path.startswith('/bootfiles/'):
-            parts=path.split('/')
-            if len(parts)==4 and NAME.fullmatch(parts[2]) and parts[3] in ('vmlinuz','initrd'):
-                record_boot(self.client_ip, parts[2], stage='transfer', details=f'kernel/{parts[3]}')
-                self.file(BOOT/parts[2]/parts[3])
-            else:
-                self.send_error(404)
+            parts = path.split('/')
+            if len(parts) >= 4 and NAME.fullmatch(parts[2]):
+                slug = parts[2]
+                relpath = '/'.join(parts[3:])
+                if safe_member(relpath):
+                    target = (BOOT / slug / relpath).resolve()
+                    base_dir = (BOOT / slug).resolve()
+                    if target.is_relative_to(base_dir) and not target.is_symlink():
+                        details = f'kernel/{relpath}' if relpath in ('vmlinuz', 'initrd', 'vmlinuz-lts', 'initrd-lts') else f'bootfile/{relpath}'
+                        record_boot(self.client_ip, slug, stage='transfer', details=details)
+                        self.file(target)
+                        return
+            self.send_error(404)
             return
         if path.startswith('/live/'):
             parts = path.split('/')

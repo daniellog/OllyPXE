@@ -338,6 +338,10 @@ def clonezilla_args(paths, read):
 def _volume_identity(label):
     match = re.match(r'^alpine-\w+\s+(\d+(?:\.\d+)+)', label, re.IGNORECASE)
     if match: return 'Alpine Linux', match.group(1)
+    match = re.match(r'^COS[_-]?(\d{6})$', label, re.IGNORECASE)
+    if match: return 'CachyOS', match.group(1)
+    match = re.match(r'^EOS[_-]?(\w+)$', label, re.IGNORECASE)
+    if match: return 'EndeavourOS', match.group(1)
     match = re.match(r'^ARCH[_-]?(\d{6})$', label, re.IGNORECASE)
     if match: return 'Arch Linux', match.group(1)
     match = re.match(r'^Debian\s+(\d+(?:\.\d+)+)', label, re.IGNORECASE)
@@ -358,6 +362,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         ('images/pxeboot/vmlinuz' in paths and 'images/pxeboot/initrd.img' in paths) or
         ('boot/x86_64/loader/linux' in paths and 'boot/x86_64/loader/initrd' in paths)
     )
+    has_archiso = any(k.endswith(('/airootfs.sfs', '/airootfs.erofs')) for k in paths) and any(k.startswith('arch/boot/') and 'vmlinuz' in k for k in paths)
     if 'sources/boot.wim' in paths and 'setup.exe' in paths:
         meta['adapter'] = 'windows'
     elif all(k in paths for k in ('boot/linux26', 'boot/initrd.img', 'pbs-installer.squashfs')):
@@ -372,6 +377,8 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         meta['adapter'] = 'linux-casper'
     elif has_dracut_boot and ('liveos/squashfs.img' in paths or 'LiveOS/squashfs.img' in paths or _is_bazzite(header.get('volume') or '')):
         meta['adapter'] = 'dracut-cifs'
+    elif has_archiso:
+        meta['adapter'] = 'archiso'
     layout_adapter = meta['adapter']
     meta.update(media_capability_fn(paths, read, scripts or {}, notes or []))
     meta['adapter_status'] = 'candidate-needs-validation'
@@ -383,6 +390,12 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     elif layout_adapter == 'dracut-cifs':
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Dracut live ISO loopback via guest CIFS share.')
         meta['evidence'].append('dracut live boot files + LiveOS/squashfs.img: dracut live CIFS loopback layout')
+    elif layout_adapter == 'archiso':
+        airootfs_path = next((p for p in paths if p.endswith(('/airootfs.sfs', '/airootfs.erofs'))), None)
+        basedir = airootfs_path.split('/')[0] if airootfs_path and '/' in airootfs_path else 'arch'
+        meta['archisobasedir'] = basedir
+        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Archiso native HTTP netboot via archiso_http_srv.')
+        meta['evidence'].append('archiso layout with airootfs and kernel: direct iPXE boot via archiso_http_srv')
     else:
         meta['adapter'] = 'generic-iso'
         if layout_adapter == 'unsupported':
@@ -390,7 +403,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     meta['boot_verification'] = 'Not hardware-verified by static inspection'
     if layout_adapter == 'clonezilla-live' and meta['adapter'] == 'clonezilla-live':
         meta['evidence'].append('syslinux/isolinux.cfg: KMS live/vmlinuz entry (default fallback); interactive Clonezilla args preserved, initrd path replaced for PXE')
-    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs') else 'generic-iso'
+    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs', 'archiso') else 'generic-iso'
 
     info = read('.disk/info') if '.disk/info' in paths else None
     treeinfo = read('.treeinfo') if '.treeinfo' in paths else None
@@ -459,12 +472,25 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
 
     vol = (header.get('volume') or '').strip()
     if vol: meta['volume'] = vol
+    identity = _volume_identity(vol) if vol else None
     if meta['os'] == 'unknown' and vol:
-        identity = _volume_identity(vol)
         if identity:
             meta.update(os=identity[0], version=identity[1] or 'unknown', source='volume-label', confidence='medium')
         elif vol.lower() not in ('udf volume', 'cdrom', 'cd_rom'):
             meta['os'] = vol; meta['source'] = 'volume-label'; meta['confidence'] = 'low'
+    elif meta['os'] == 'Arch Linux' and identity and identity[0] != 'Arch Linux':
+        meta['os'] = identity[0]
+
+    fn_lower = (filename or '').lower()
+    if meta['os'] in ('unknown', 'Arch Linux'):
+        if (vol and vol.upper().startswith('COS_')) or 'cachyos' in fn_lower or any('cachyos' in k for k in paths):
+            meta['os'] = 'CachyOS'
+            if meta['source'] == 'none': meta['source'] = 'volume-label' if vol.upper().startswith('COS_') else 'layout'
+            if meta['confidence'] in ('none', 'low'): meta['confidence'] = 'high'
+        elif (vol and vol.upper().startswith('EOS_')) or 'endeavouros' in fn_lower or any('endeavour' in k for k in paths):
+            meta['os'] = 'EndeavourOS'
+            if meta['source'] == 'none': meta['source'] = 'volume-label' if vol.upper().startswith('EOS_') else 'layout'
+            if meta['confidence'] in ('none', 'low'): meta['confidence'] = 'high'
 
     if meta['os'] == 'Tiny Core Linux' and meta.get('version') in ('unknown', None):
         match = re.search(r'core(?:pure64|plus)?[-_ ]?(\d+(?:\.\d+)+)', (filename or '').lower())
@@ -523,7 +549,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
             meta['minimum_client_version'] = mb.group(1)
 
     if meta['os'] == 'unknown':
-        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows'}.get(meta['adapter'])
+        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows', 'archiso': 'Arch Linux'}.get(meta['adapter'])
         if layout_os:
             meta['os'] = layout_os
             if meta['source'] == 'none': meta['source'] = 'layout'
