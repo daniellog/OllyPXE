@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import ollypxe.web as web
 from ollypxe.util import bounded_run, profile_category, safe_member
-from ollypxe.adapters import boot_script, dracut_cifs_hook_cpio, build_debian_loop_hook
+from ollypxe.adapters import boot_script, dracut_cifs_hook_cpio, casper_cifs_hook_cpio, build_debian_loop_hook
 from ollypxe.detector import (
     ARCH_NAMES,
     INSPECT_BYTES,
@@ -1584,6 +1584,7 @@ class App(BaseHTTPRequestHandler):
             record_boot(self.client_ip, 'wimboot', stage='transfer', details='Windows PE bootloader')
             self.file(ASSETS/'wimboot'); return
         if path=='/assets/dracut-cifs-hook.cpio': self.reply(200, dracut_cifs_hook_cpio(), 'application/x-cpio'); return
+        if path=='/assets/casper-cifs-hook.cpio': self.reply(200, casper_cifs_hook_cpio(), 'application/x-cpio'); return
         if path=='/assets/logo.png': self.file(Path('/app/assets/logo.png'),'image/png'); return
         if path=='/assets/banner.png': self.file(Path('/app/assets/banner.png'),'image/png'); return
         if path=='/assets/menu.png': self.file(Path(__file__).with_name('assets')/'menu.png','image/png'); return

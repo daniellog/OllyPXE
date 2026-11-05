@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 LOG = logging.getLogger('olly-pxe')
 _DRACUT_HOOK_CPIO = None
+_CASPER_HOOK_CPIO = None
 
 
 def _get_host_port():
@@ -32,8 +33,18 @@ def boot_script(profile):
     if profile['kind'] == 'generic-iso':
         return '\n'.join(['#!ipxe', f'sanboot {base}/isos/{quote(profile["filename"])} || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'linux-casper':
-        args = profile.get('args', f"boot=casper ip=dhcp iso-url={base}/isos/{quote(profile['filename'])} ---")
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+        default_args = f"boot=casper ip=dhcp cifsiso=//{host}/raw-isos/{profile['filename']} ---"
+        args = profile.get('args') or default_args
+        return '\n'.join([
+            '#!ipxe',
+            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',
+            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
+            f'initrd {base}/assets/casper-cifs-hook.cpio || goto failed',
+            'boot || goto failed',
+            ':failed',
+            'shell',
+            ''
+        ])
     if profile['kind'] == 'clonezilla-live':
         args = profile['args']
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
@@ -90,86 +101,6 @@ def boot_script(profile):
         ])
         return '\n'.join(lines)
     return '\n'.join(['#!ipxe', f'kernel {base}/assets/wimboot || goto failed', f'initrd {base}/windows/{slug}/winpeshl.ini winpeshl.ini || goto failed', f'initrd {base}/windows/{slug}/startup.bat startup.bat || goto failed', f'initrd {base}/windows/{slug}/boot/bcd BCD || goto failed', f'initrd {base}/windows/{slug}/boot/boot.sdi boot.sdi || goto failed', f'initrd {base}/windows/{slug}/sources/boot.wim boot.wim || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
-
-
-def dracut_cifs_hook_cpio():
-    global _DRACUT_HOOK_CPIO
-    if _DRACUT_HOOK_CPIO is not None:
-        return _DRACUT_HOOK_CPIO
-
-    script = b'''#!/bin/sh
-type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
-type info >/dev/null 2>&1 || info() { echo "$@"; }
-type warn >/dev/null 2>&1 || warn() { echo "$@" >&2; }
-
-[ -e /run/cifs-iso-attached ] && exit 0
-
-cifsiso=$(getarg cifsiso=)
-[ -z "$cifsiso" ] && exit 0
-
-share="${cifsiso%/*}"
-isofile="${cifsiso##*/}"
-
-if ! grep -q " /run/cifs-iso " /proc/mounts 2>/dev/null; then
-    mkdir -p /run/cifs-iso
-    if ! mount.cifs "$share" /run/cifs-iso -o ro,guest,vers=3.0,sec=none 2>/dev/null; then
-        if ! mount.cifs "$share" /run/cifs-iso -o ro,guest 2>/dev/null; then
-            exit 1
-        fi
-    fi
-fi
-
-isopath="/run/cifs-iso/$isofile"
-if [ ! -f "$isopath" ]; then
-    warn "OllyPXE: ISO $isofile not found in $share"
-    exit 1
-fi
-
-modprobe loop 2>/dev/null || true
-loopdev=$(losetup -j "$isopath" 2>/dev/null | while IFS=: read -r dev _; do echo "$dev"; break; done)
-if [ -z "$loopdev" ]; then
-    loopdev=$(losetup -f --show -r "$isopath")
-fi
-
-if [ -z "$loopdev" ]; then
-    warn "OllyPXE: losetup failed for $isopath"
-    exit 1
-fi
-
-info "OllyPXE: Attached $isopath as $loopdev"
-: > /run/cifs-iso-attached
-
-vol=$(blkid -s LABEL -o value "$loopdev" 2>/dev/null)
-if [ -z "$vol" ]; then
-    vol=$(getarg CDLABEL=)
-fi
-if [ -z "$vol" ]; then
-    vol=$(getarg root=)
-    case "$vol" in
-        *CDLABEL=*) vol=${vol#*CDLABEL=} ;;
-        *LABEL=*) vol=${vol#*LABEL=} ;;
-        *) vol="" ;;
-    esac
-fi
-if [ -n "$vol" ]; then
-    mkdir -p /dev/disk/by-label
-    ln -sf "$loopdev" "/dev/disk/by-label/$vol"
-fi
-
-udevadm trigger --action=change "$loopdev" 2>/dev/null || true
-udevadm settle 2>/dev/null || true
-
-if [ ! -b /dev/mapper/live-rw ]; then
-    if [ -x /sbin/dmsquash-live-root ]; then
-        /sbin/dmsquash-live-root "$loopdev" || true
-    elif [ -x /usr/bin/dmsquash-live-root ]; then
-        /usr/bin/dmsquash-live-root "$loopdev" || true
-    fi
-fi
-
-[ -n "$job" ] && rm -f -- "$job"
-: > "$hookdir"/initqueue/work
-'''
 
 
 def make_cpio(entries):
@@ -301,6 +232,91 @@ fi
 
     _DRACUT_HOOK_CPIO = make_cpio(entries)
     return _DRACUT_HOOK_CPIO
+
+
+def casper_cifs_hook_cpio():
+    global _CASPER_HOOK_CPIO
+    if _CASPER_HOOK_CPIO is not None:
+        return _CASPER_HOOK_CPIO
+
+    script = b'''#!/bin/sh
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in prereqs) prereqs; exit 0 ;; esac
+
+type log_begin_msg >/dev/null 2>&1 || log_begin_msg() { echo "$@"; }
+type log_success_msg >/dev/null 2>&1 || log_success_msg() { echo "$@"; }
+type log_failure_msg >/dev/null 2>&1 || log_failure_msg() { echo "$@"; }
+
+cifsiso=
+for x in $(cat /proc/cmdline); do
+    case "$x" in
+        cifsiso=*) cifsiso="${x#cifsiso=}" ;;
+    esac
+done
+
+[ -z "$cifsiso" ] && exit 0
+
+share="${cifsiso%/*}"
+isofile="${cifsiso##*/}"
+
+log_begin_msg "OllyPXE Casper CIFS: mounting $share"
+
+modprobe -q loop 2>/dev/null || true
+modprobe -q cifs 2>/dev/null || true
+
+if ! ip -4 addr show 2>/dev/null | grep -q "inet " | grep -v "127.0.0.1"; then
+    type configure_networking >/dev/null 2>&1 && configure_networking
+fi
+
+i=0
+while [ $i -lt 15 ]; do
+    if ip -4 addr show 2>/dev/null | grep -q "inet " | grep -v "127.0.0.1"; then
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+
+mkdir -p /run/cifs-iso
+if ! grep -q " /run/cifs-iso " /proc/mounts 2>/dev/null; then
+    mount.cifs "$share" /run/cifs-iso -o ro,guest,vers=3.0,sec=none 2>/dev/null || \
+    mount.cifs "$share" /run/cifs-iso -o ro,guest 2>/dev/null || \
+    mount -t cifs "$share" /run/cifs-iso -o ro,guest 2>/dev/null
+fi
+
+if [ -f "/run/cifs-iso/$isofile" ]; then
+    log_success_msg "OllyPXE Casper CIFS: Found /run/cifs-iso/$isofile"
+    mkdir -p /conf
+    echo "LIVEMEDIA=/run/cifs-iso/$isofile" >> /conf/param.conf
+    echo "LIVEMEDIA_OFFSET=0" >> /conf/param.conf
+    mkdir -p /etc
+    echo "export LIVEMEDIA=/run/cifs-iso/$isofile" >> /etc/casper.conf
+else
+    log_failure_msg "OllyPXE Casper CIFS: ISO not found at /run/cifs-iso/$isofile"
+fi
+'''
+
+    order = b'''[ -x /scripts/casper-premount/05cifs_loop ] && /scripts/casper-premount/05cifs_loop "$@"
+[ -e /conf/param.conf ] && . /conf/param.conf
+for s in /scripts/casper-premount/*; do
+    case "$s" in
+        */ORDER|*/05cifs_loop) continue ;;
+        *) [ -x "$s" ] && "$s" "$@" && [ -e /conf/param.conf ] && . /conf/param.conf ;;
+    esac
+done
+'''
+
+    dirs = [
+        'scripts',
+        'scripts/casper-premount',
+    ]
+    entries = [(d, b'', 0o040755) for d in dirs]
+    entries.append(('scripts/casper-premount/05cifs_loop', script, 0o100755))
+    entries.append(('scripts/casper-premount/ORDER', order, 0o100644))
+
+    _CASPER_HOOK_CPIO = make_cpio(entries)
+    return _CASPER_HOOK_CPIO
 
 
 def build_debian_loop_hook(iso_path, paths, target_file):

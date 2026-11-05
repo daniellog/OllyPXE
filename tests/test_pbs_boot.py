@@ -34,6 +34,14 @@ class BootTests(unittest.TestCase):
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/assets/dracut-cifs-hook.cpio || goto failed', script)
         self.assertIn('boot || goto failed', script)
 
+    def test_casper_cifs_boot_script(self):
+        profile = {'kind': 'linux-casper', 'slug': 'ubuntu', 'filename': 'ubuntu.iso'}
+        script = pxe.boot_script(profile)
+        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/ubuntu/vmlinuz boot=casper ip=dhcp cifsiso=//{pxe.HOST}/raw-isos/ubuntu.iso --- || goto failed', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/ubuntu/initrd || goto failed', script)
+        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/assets/casper-cifs-hook.cpio || goto failed', script)
+        self.assertIn('boot || goto failed', script)
+
     def test_archiso_boot_script(self):
         profile = {'kind': 'archiso', 'slug': 'cachyos', 'filename': 'cachyos.iso', 'title': 'CachyOS'}
         script = pxe.boot_script(profile)
@@ -102,6 +110,15 @@ class BootTests(unittest.TestCase):
         self.assertTrue(data.startswith(b'070701'))
         self.assertIn(b'var/lib/dracut/hooks/initqueue/online/01-cifs-iso.sh', data)
         self.assertIn(b'var/lib/dracut/hooks/initqueue/settled/01-cifs-iso.sh', data)
+        self.assertIn(b'mount.cifs', data)
+        self.assertIn(b'TRAILER!!!', data)
+        self.assertEqual(len(data) % 512, 0)
+
+    def test_casper_cifs_cpio_hook(self):
+        data = pxe.casper_cifs_hook_cpio()
+        self.assertTrue(data.startswith(b'070701'))
+        self.assertIn(b'scripts/casper-premount/05cifs_loop', data)
+        self.assertIn(b'scripts/casper-premount/ORDER', data)
         self.assertIn(b'mount.cifs', data)
         self.assertIn(b'TRAILER!!!', data)
         self.assertEqual(len(data) % 512, 0)
@@ -385,6 +402,9 @@ class BootTests(unittest.TestCase):
                 image_low = urlopen(base + '/assets/menu-low.png')
                 self.assertEqual(image_low.headers.get('Content-Type'), 'image/png')
                 self.assertTrue(image_low.read(8).startswith(b'\x89PNG'))
+                casper_cpio = urlopen(base + '/assets/casper-cifs-hook.cpio')
+                self.assertEqual(casper_cpio.headers.get('Content-Type'), 'application/x-cpio')
+                self.assertTrue(casper_cpio.read().startswith(b'070701'))
                 self.assertIn('choose --default local --timeout 30000 selected', menu)
                 self.assertIn('choose --default iso-pbs selected || goto local', menu)
                 self.assertIn('choose --default local selected || goto local', menu)
