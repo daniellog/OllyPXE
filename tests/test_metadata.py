@@ -546,7 +546,7 @@ class LabelEscapingTests(unittest.TestCase):
         with mock.patch.object(pxe, 'metadata', return_value={'b.iso': {'adapter': 'unsupported', 'adapter_status': 'candidate-needs-validation'}}):
             self.assertIn('Needs testing', pxe.boot_cell('b.iso', {'kind': 'unsupported'}))
         with mock.patch.object(pxe, 'metadata', return_value={'c.iso': {'adapter': 'unsupported', 'adapter_status': 'undetermined'}}):
-            self.assertIn('Not imported', pxe.boot_cell('c.iso', None))
+            self.assertIn('Not deployed', pxe.boot_cell('c.iso', None))
 
 
 class ActivityLogTests(unittest.TestCase):

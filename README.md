@@ -57,7 +57,7 @@ The application engine is implemented entirely in Python standard library—elim
 - **Universal HTTP `sanboot` Fallback**: Direct HTTP block-device emulation for any bootable ISO without requiring manual extraction.
 - **Windows Driver Injection**: Automatic extraction of VirtIO storage/NIC drivers and custom `.zip` driver package integration into `boot.wim`.
 - **Pure Python Standard Library**: No `pip` dependencies; fast container startup, zero dependency drift, and minimal footprint.
-- **Asynchronous Task Queue**: Background daemon threads with non-blocking execution for scanning, downloading, importing, and deleting large ISOs.
+- **Asynchronous Task Queue**: Background daemon threads with non-blocking execution for scanning, downloading, deploying, and deleting large ISOs.
 - **Production-Grade Security**: `scrypt` password hashing, sliding-window login rate limiting (HTTP 429), reverse-proxy `X-Forwarded-For` verification, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
 

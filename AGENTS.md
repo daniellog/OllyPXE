@@ -32,7 +32,7 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 - **System Utilities**: Relies on host/container system tools (`7z`, `wimlib-imagex`, `dnsmasq`, `smbd`). Never introduce Python wrapper packages when system binaries suffice.
 
 ### 3. Asynchronous Operations & Task Engine
-- **Non-blocking Operations**: All filesystem-heavy actions (`import`, `scan`, `delete`, `remote fetch`) must execute in daemon background threads.
+- **Non-blocking Operations**: All filesystem-heavy actions (`deploy`, `scan`, `delete`, `remote fetch`) must execute in daemon background threads.
 - **Task Contract**: Update state via `task(filename, state, message, progress)` in the global `TASKS` dictionary.
 - **HTTP Responses**: Return HTTP `202 Accepted` with initial task status payload immediately upon dispatching background jobs.
 - **Frontend Interaction**:

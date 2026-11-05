@@ -50,7 +50,7 @@ class SecurityTests(unittest.TestCase):
             status, _, body = self.request('/')
             self.assertEqual(status, 200)
             self.assertIn(b'<form method=post action=/login>', body)
-            for method, path in (('POST', '/api/import'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/unimport'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('POST', '/api/catalog/refresh'), ('POST', '/api/drivers/fetch'), ('PUT', '/api/isos/x.iso')):
+            for method, path in (('POST', '/api/deploy'), ('POST', '/api/undeploy'), ('POST', '/api/import'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/unimport'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('POST', '/api/catalog/refresh'), ('POST', '/api/drivers/fetch'), ('PUT', '/api/isos/x.iso')):
                 conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
                 conn.request(method, path)
                 resp = conn.getresponse(); resp.read(); conn.close()

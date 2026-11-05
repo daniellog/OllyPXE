@@ -83,11 +83,11 @@ class BootTests(unittest.TestCase):
                 finally:
                     server.shutdown(); thread.join(); server.server_close()
         self.assertNotIn('Imported ISOs', page)
-        self.assertIn("importIso(&quot;x.iso&quot;)\" disabled>Import", page)
-        self.assertIn("run('unimport',&quot;x.iso&quot;)\" >Un-import", page)
-        self.assertIn("importIso(&quot;y.iso&quot;)\" >Import", page)
-        self.assertIn("run('unimport',&quot;y.iso&quot;)\" disabled>Un-import", page)
-        self.assertNotIn('Inject Windows drivers (virtio NIC/storage) into boot.wim on import', page)
+        self.assertIn("deployIso(&quot;x.iso&quot;)\" disabled>Deploy", page)
+        self.assertIn("run('undeploy',&quot;x.iso&quot;)\" >Undeploy", page)
+        self.assertIn("deployIso(&quot;y.iso&quot;)\" >Deploy", page)
+        self.assertIn("run('undeploy',&quot;y.iso&quot;)\" disabled>Undeploy", page)
+        self.assertNotIn('Inject Windows drivers (virtio NIC/storage) into boot.wim on deploy', page)
 
     def test_windows_driver_injection_ui_rendered_for_windows_only(self):
         import tempfile
@@ -106,7 +106,7 @@ class BootTests(unittest.TestCase):
                 finally:
                     server.shutdown(); thread.join(); server.server_close()
         self.assertIn('data-file="Win11.iso"', page)
-        self.assertIn('Inject Windows drivers (virtio NIC/storage) into boot.wim on import', page)
+        self.assertIn('Inject Windows drivers (virtio NIC/storage) into boot.wim on deploy', page)
         self.assertIn('class=inject-drivers data-file="Win11.iso"', page)
         self.assertNotIn('class=inject-drivers data-file="debian.iso"', page)
 
