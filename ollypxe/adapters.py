@@ -40,6 +40,7 @@ def boot_script(profile):
             f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',
             f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
             f'initrd {base}/assets/casper-cifs-hook.cpio || goto failed',
+            'console --reset ||',
             'boot || goto failed',
             ':failed',
             'shell',
@@ -47,79 +48,30 @@ def boot_script(profile):
         ])
     if profile['kind'] == 'clonezilla-live':
         args = profile['args']
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'dracut-cifs':
         vol = profile.get('volume') or 'Bazzite-Live'
         args = profile.get('args', f"root=live:CDLABEL={vol} rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{host}/raw-isos/{profile['filename']} enforcing=0 quiet")
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'debian-installer':
         args = profile.get('args', 'vga=788 preseed/early_command="insmod /loop.ko; mkdir -p /cdrom; mount -t iso9660 -o loop /debian.iso /cdrom" --- quiet')
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/bootfiles/{slug}/debian-loop-hook.cpio || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /debian.iso || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/bootfiles/{slug}/debian-loop-hook.cpio || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /debian.iso || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'archiso':
         basedir = profile.get('archisobasedir', 'arch')
-        default_args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G netconsole=+@/,6666@{host}/'
+        default_args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G copytoram=auto console=tty0 earlycon=efifb netconsole=+@/,6666@{host}/'
         args = profile.get('args', default_args)
-        has_lts = profile.get('has_lts', False)
-        title = profile.get('title') or slug
-        items = [
-            'item default Boot (Default Kernel)',
-            'item amd_hybrid Boot (AMD Hybrid / APU - amdgpu.sg_display=0)',
-            'item nvidia_hybrid Boot (NVIDIA Hybrid - Disable nouveau)',
-        ]
-        if has_lts:
-            items.append('item lts Boot (LTS Kernel)')
-            items.append('item amd_hybrid_lts Boot (AMD Hybrid LTS - amdgpu.sg_display=0)')
-        items.append('item nomodeset Boot (Safe Graphics - nomodeset)')
-        lines = [
+        return '\n'.join([
             '#!ipxe',
-            ':menu',
-            f'menu {title}',
-            *items,
-            'choose --default default --timeout 10000 target || goto default',
-            'goto ${target}',
-            '',
-            ':default',
             f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',
             f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
+            'console --reset ||',
             'boot || goto failed',
-            '',
-            ':amd_hybrid',
-            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} amdgpu.sg_display=0 || goto failed',
-            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
-            'boot || goto failed',
-            '',
-            ':nvidia_hybrid',
-            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} modprobe.blacklist=nouveau nouveau.modeset=0 || goto failed',
-            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
-            'boot || goto failed',
-        ]
-        if has_lts:
-            lines.extend([
-                '',
-                ':lts',
-                f'kernel {base}/bootfiles/{slug}/vmlinuz-lts {args} || goto failed',
-                f'initrd {base}/bootfiles/{slug}/initrd-lts || goto failed',
-                'boot || goto failed',
-                '',
-                ':amd_hybrid_lts',
-                f'kernel {base}/bootfiles/{slug}/vmlinuz-lts {args} amdgpu.sg_display=0 || goto failed',
-                f'initrd {base}/bootfiles/{slug}/initrd-lts || goto failed',
-                'boot || goto failed',
-            ])
-        lines.extend([
-            '',
-            ':nomodeset',
-            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} nomodeset || goto failed',
-            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
-            'boot || goto failed',
-            '',
             ':failed',
             'shell',
             '',
         ])
-        return '\n'.join(lines)
     return '\n'.join(['#!ipxe', f'kernel {base}/assets/wimboot || goto failed', f'initrd {base}/windows/{slug}/winpeshl.ini winpeshl.ini || goto failed', f'initrd {base}/windows/{slug}/startup.bat startup.bat || goto failed', f'initrd {base}/windows/{slug}/boot/bcd BCD || goto failed', f'initrd {base}/windows/{slug}/boot/boot.sdi boot.sdi || goto failed', f'initrd {base}/windows/{slug}/sources/boot.wim boot.wim || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
 
 

@@ -57,8 +57,8 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 - **Payload Caps**: All mutable endpoints must use `body_length(handler, cap=...)` to guard against unbounded payloads (default 64 KB for JSON/forms, 16 MB for driver uploads).
 - **Boot Milestones**: PXE boot chain events (`boot.ipxe`, kernel/initrd fetch, sanboot) are tracked via `record_boot()` in SQLite `boot_events` and exposed to authenticated users at `/api/boots`.
 
-### 6. Hybrid GPU Boots & Remote Netconsole Telemetry
-- **Hybrid GPU Boot Targets**: Archiso profiles include menu options for hybrid GPU laptops (`amd_hybrid` with `amdgpu.sg_display=0`, `nvidia_hybrid` with `modprobe.blacklist=nouveau nouveau.modeset=0`, plus safe graphics `nomodeset`).
+### 6. EFI Handover & Remote Netconsole Telemetry
+- **EFI GOP Handover & Kernel Boot**: All boot adapters issue `console --reset ||` immediately prior to `boot` to reset the EFI GOP framebuffer state from iPXE graphical mode. Archiso profiles boot directly with `copytoram=auto console=tty0 earlycon=efifb` for seamless DRM/KMS framebuffer takeover.
 - **Netconsole Listener (UDP:6666)**: Default Archiso kernel arguments configure `netconsole=+@/,6666@{host}/` to capture early kernel printk messages over UDP directly from booting clients before userspace starts.
 - **Kernel Log Storage & Querying**: Datagrams are stored in SQLite `kernel_logs` (indexed by client IP and timestamp, capped at 5000 rows) and queryable via authenticated `GET /api/boots/logs` (supports `client_ip` and `limit`) and fallback `POST /api/boots/log`.
 

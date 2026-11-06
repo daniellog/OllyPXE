@@ -44,7 +44,7 @@ function setup(hash) {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
-    for (const page of ['status', 'library', 'upload', 'users', 'account']) {
+    for (const page of ['status', 'library', 'boots', 'upload', 'users', 'account']) {
         const app = setup('#' + page); await flush();
         assert.deepEqual(app.pages.filter(p => p.classList.active).map(p => p.id), [page]);
         assert.equal(app.buttons.find(b => b.classList.active).dataset.page, page);
@@ -60,6 +60,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     assert(setup(app.location.hash).elements.upload.classList.active);
     assert.equal(app.buttons[0].dataset.page, 'status');
     assert(html.includes(">Status</button>"));
+    assert(html.includes(">Boot activity</button>"));
+    assert(html.includes('id=bootEventsRows'));
+    assert(html.includes('id=kernelLogRows'));
     assert(html.includes(">Users</button>"));
     assert(html.includes('id=userRows'));
     assert(html.includes('id=accountName'));

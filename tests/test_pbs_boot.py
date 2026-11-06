@@ -48,21 +48,17 @@ class BootTests(unittest.TestCase):
         self.assertIn(f'archiso_http_srv=http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/', script)
         self.assertIn('archisobasedir=arch', script)
         self.assertIn('BOOTIF=01-${netX/mac:hexhyp}', script)
+        self.assertIn('copytoram=auto', script)
+        self.assertIn('console=tty0', script)
+        self.assertIn('earlycon=efifb', script)
         self.assertIn('netconsole=+@/,6666@', script)
-        self.assertIn('item amd_hybrid Boot (AMD Hybrid / APU - amdgpu.sg_display=0)', script)
-        self.assertIn('item nvidia_hybrid Boot (NVIDIA Hybrid - Disable nouveau)', script)
-        self.assertIn('amdgpu.sg_display=0', script)
-        self.assertIn('modprobe.blacklist=nouveau nouveau.modeset=0', script)
         self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz', script)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd', script)
-        self.assertNotIn('vmlinuz-lts', script)
-
-        profile_lts = {'kind': 'archiso', 'slug': 'cachyos', 'filename': 'cachyos.iso', 'title': 'CachyOS', 'has_lts': True}
-        script_lts = pxe.boot_script(profile_lts)
-        self.assertIn('item lts Boot (LTS Kernel)', script_lts)
-        self.assertIn('item amd_hybrid_lts Boot (AMD Hybrid LTS - amdgpu.sg_display=0)', script_lts)
-        self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz-lts', script_lts)
-        self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd-lts', script_lts)
+        self.assertIn('console --reset ||', script)
+        self.assertIn('boot || goto failed', script)
+        self.assertNotIn('menu', script)
+        self.assertNotIn('item default', script)
+        self.assertNotIn('item amd_hybrid', script)
 
     def test_debian_installer_boot_script(self):
         profile = {'kind': 'debian-installer', 'slug': 'debian-13', 'filename': 'debian-13.iso'}
