@@ -81,7 +81,15 @@ State is retained on the Docker host across container updates and rebuilds.
 ├── docker-compose.yml       # pxe, tftp, and smb multi-container composition
 ├── dnsmasq-pxe.conf         # TFTP-only dnsmasq configuration
 ├── smb-pxe.conf             # Windows WinPE guest Samba configuration
-├── olly_pxe.py              # Core application, HTTP server, and boot orchestrator
+├── olly_pxe.py              # CLI entrypoint and package re-export shim
+├── ollypxe/                 # Modular application package
+│   ├── adapters.py          # iPXE script templates and loopback initrd hooks
+│   ├── db.py                # SQLite schema, user auth, sessions, boot logging
+│   ├── detector.py          # ISO format introspection, WIM inspection, metadata
+│   ├── server.py            # HTTP request router, BaseHTTPRequestHandler, log streaming
+│   ├── tasks.py             # Background task runner, deploy workers, catalog management
+│   ├── util.py              # Safe filesystem helpers, subprocess runners
+│   └── web.py               # HTML/CSS/JS frontend template renderers
 └── tests/                   # Comprehensive regression test suite
 ```
 
@@ -101,13 +109,14 @@ OllyPXE analyzes the internal structure of scanned ISOs and assigns the optimal 
 
 | Adapter | Target Systems | Boot Mechanism |
 | :--- | :--- | :--- |
-| **`pve-native`** | Proxmox VE 7.x / 8.x | Injects ISO directly into RAM disk (`/proxmox.iso`) alongside kernel and initrd. |
+| **`pve-native`** | Proxmox VE 7.x / 8.x / 9.x | Injects ISO directly into RAM disk (`/proxmox.iso`) alongside kernel and initrd. |
 | **`pbs-native`** | Proxmox Backup Server | Native RAM disk injection with PBS root installation arguments. |
-| **`casper-cifs` / `linux-casper`** | Ubuntu Desktop, Linux Mint | Boots kernel/initrd over HTTP with Casper CIFS loopback to SMB share. |
-| **`subiquity`** | Ubuntu Server 24.04+ | Netboot with cloud-init / Subiquity autoinstall source. |
+| **`casper-cifs` / `linux-casper`** | Ubuntu Desktop, Ubuntu Server, Linux Mint | Boots kernel/initrd over HTTP with dynamic Casper CIFS loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion. |
+| **`subiquity`** | Ubuntu Server | Netboot with cloud-init / Subiquity autoinstall source. |
 | **`dracut-cifs`** | Fedora Workstation, Bazzite | Dracut rootfs mounting over CIFS SMB share with LiveOS squashfs. |
-| **`debian-installer`** | Debian Netinst | Chains standard Debian debian-installer kernel and initrd over HTTP. |
-| **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch. |
+| **`debian-installer`** | Debian Netinst (12 / 13) | Chains debian-installer kernel/initrd with loop-mount CPIO hook (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`) preserving merged-usr. |
+| **`archiso`** | CachyOS, Arch Linux | HTTP netboot passing `BOOTIF` parameter for interface DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP. |
+| **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch with `toram`. |
 | **`windows`** | Windows 10, 11, Server | Boots `wimboot` kernel, mounts guest SMB share, executes `setup.exe` with injected drivers. |
 | **`generic-iso`** | Any El Torito bootable ISO | Emulates CD-ROM drive directly across HTTP via iPXE `sanboot`. |
 
@@ -321,7 +330,7 @@ OllyPXE maintains a strict zero-dependency standard library design for its runti
 
 | Tool | Focus | Command |
 | :--- | :--- | :--- |
-| **Bandit** | Static Application Security Testing (SAST) | `bandit -r olly_pxe.py generate_menu_png.py -ll` |
+| **Bandit** | Static Application Security Testing (SAST) | `bandit -r olly_pxe.py ollypxe generate_menu_png.py -ll` |
 | **Ruff** | Python linting and code quality | `ruff check .` |
 | **Gitleaks** | Secret and credential leak detection | `gitleaks detect --no-git` |
 | **Hadolint / Trivy** | Container definition & vulnerability scanning | `hadolint Dockerfile` |
