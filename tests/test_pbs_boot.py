@@ -49,9 +49,8 @@ class BootTests(unittest.TestCase):
         self.assertIn('archisobasedir=arch', script)
         self.assertIn('BOOTIF=01-${netX/mac:hexhyp}', script)
         self.assertIn('copytoram=auto', script)
-        self.assertIn('console=tty0', script)
-        self.assertIn('earlycon=efifb', script)
-        self.assertIn('netconsole=+@/,6666@', script)
+        self.assertNotIn('console=tty0', script)
+        self.assertNotIn('earlycon=efifb', script)
         self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz', script)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd', script)
         self.assertIn('console --reset ||', script)
@@ -59,6 +58,15 @@ class BootTests(unittest.TestCase):
         self.assertNotIn('menu', script)
         self.assertNotIn('item default', script)
         self.assertNotIn('item amd_hybrid', script)
+
+        profile_with_args = {
+            'kind': 'archiso', 'slug': 'cachyos', 'filename': 'cachyos.iso',
+            'args': 'cow_spacesize=10G copytoram=auto module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes'
+        }
+        script_args = pxe.boot_script(profile_with_args)
+        self.assertIn('cow_spacesize=10G', script_args)
+        self.assertIn('amdgpu.modeset=1', script_args)
+        self.assertIn(f'archiso_http_srv=http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/', script_args)
 
     def test_debian_installer_boot_script(self):
         profile = {'kind': 'debian-installer', 'slug': 'debian-13', 'filename': 'debian-13.iso'}

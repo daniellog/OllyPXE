@@ -750,6 +750,8 @@ def deploy_iso(filename, inject_drivers=False):
             profile['has_lts'] = True
         if meta.get('archisobasedir'):
             profile['archisobasedir'] = meta['archisobasedir']
+        if meta.get('boot_args'):
+            profile['args'] = meta['boot_args']
     with LOCK:
         save([p for p in profiles() if p['slug'] != slug] + [profile])
         items = metadata()

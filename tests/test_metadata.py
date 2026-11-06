@@ -65,9 +65,13 @@ FIXTURES = {
             'arch/x86_64/airootfs.sfs': 'arch/x86_64/airootfs.sfs',
             'arch/x86_64/airootfs.sha512': 'arch/x86_64/airootfs.sha512',
             'arch/version': 'arch/version',
+            'boot/grub/grub.cfg': 'boot/grub/grub.cfg',
         },
         'header': {'volume': 'COS_202608'},
-        'files': {'arch/version': '2026.08.09\n'},
+        'files': {
+            'arch/version': '2026.08.09\n',
+            'boot/grub/grub.cfg': 'menuentry "CachyOS" {\nlinux /arch/boot/x86_64/vmlinuz-linux-cachyos archisobasedir=arch archisosearchuuid=2026-08-09-15-47-03-00 cow_spacesize=10G copytoram=auto module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes\ninitrd /arch/boot/x86_64/initramfs-linux-cachyos.img\n}\n',
+        },
     },
 }
 
@@ -150,7 +154,8 @@ class DetectTests(unittest.TestCase):
         self.assertEqual(m['os'], 'CachyOS')
         self.assertEqual(m['version'], '2026.08.09')
         self.assertEqual(m['archisobasedir'], 'arch')
-        self.assertIn('airootfs', m['evidence'][0])
+        self.assertEqual(m['boot_args'], 'cow_spacesize=10G copytoram=auto module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes')
+        self.assertTrue(any('airootfs' in ev for ev in m['evidence']))
 
     def test_unknown_volume_label_falls_back_to_generic(self):
         m = detect('unknown')

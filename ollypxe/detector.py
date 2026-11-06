@@ -335,6 +335,49 @@ def clonezilla_args(paths, read):
         return re.sub(r'(^|\s)initrd=/live/initrd.img(?=\s|$)', '', args).strip()
     return None
 
+def _clean_archiso_args(raw_args):
+    if len(raw_args) > 4096 or re.search(r'[$`;&|<>\x00-\x1f]', raw_args):
+        return None
+    try:
+        tokens = shlex.split(raw_args)
+    except ValueError:
+        return None
+    filtered = []
+    for token in tokens:
+        if token.startswith(('archisosearchuuid=', 'archisodevice=', 'archisobasedir=')):
+            continue
+        filtered.append(token)
+    return ' '.join(filtered) if filtered else None
+
+def archiso_args(paths, read):
+    for path in sorted(paths.keys()):
+        if path.startswith('loader/entries/') and path.endswith('.conf'):
+            text = read(paths[path]) or ''
+            match = re.search(r'(?im)^\s*options\s+([^\r\n]+)', text)
+            if match:
+                args = _clean_archiso_args(match.group(1).strip())
+                if args:
+                    return args
+
+    for grub_path in ('boot/grub/grub.cfg', 'boot/grub2/grub.cfg', 'EFI/BOOT/grub.cfg'):
+        if grub_path in paths:
+            text = read(paths[grub_path]) or ''
+            match = re.search(r'(?im)^\s*linux\s+\S+\s+([^\r\n]+)', text)
+            if match:
+                args = _clean_archiso_args(match.group(1).strip())
+                if args:
+                    return args
+
+    for sys_path in ('boot/syslinux/archiso_sys-linux.cfg', 'boot/syslinux/archiso_sys.cfg', 'boot/syslinux/syslinux.cfg'):
+        if sys_path in paths:
+            text = read(paths[sys_path]) or ''
+            match = re.search(r'(?im)^\s*APPEND\s+([^\r\n]+)', text)
+            if match:
+                args = _clean_archiso_args(match.group(1).strip())
+                if args:
+                    return args
+    return None
+
 def _volume_identity(label):
     match = re.match(r'^alpine-\w+\s+(\d+(?:\.\d+)+)', label, re.IGNORECASE)
     if match: return 'Alpine Linux', match.group(1)
@@ -353,6 +396,7 @@ def _volume_identity(label):
 
 def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, filename=None):
     clonezilla_args_fn = _get_sym('clonezilla_args', clonezilla_args)
+    archiso_args_fn = _get_sym('archiso_args', archiso_args)
     media_capability_fn = _get_sym('media_capability', media_capability)
     filename_hint_fn = _get_sym('filename_hint', filename_hint)
 
@@ -401,6 +445,9 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         airootfs_path = next((p for p in paths if p.endswith(('/airootfs.sfs', '/airootfs.erofs'))), None)
         basedir = airootfs_path.split('/')[0] if airootfs_path and '/' in airootfs_path else 'arch'
         meta['archisobasedir'] = basedir
+        args = archiso_args_fn(paths, read)
+        if args:
+            meta['boot_args'] = args
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Archiso native HTTP netboot via archiso_http_srv.')
         meta['evidence'].append('archiso layout with airootfs and kernel: direct iPXE boot via archiso_http_srv')
     elif layout_adapter == 'debian-installer':

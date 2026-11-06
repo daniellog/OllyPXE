@@ -60,8 +60,14 @@ def boot_script(profile):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/bootfiles/{slug}/debian-loop-hook.cpio || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /debian.iso || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'archiso':
         basedir = profile.get('archisobasedir', 'arch')
-        default_args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G copytoram=auto console=tty0 earlycon=efifb netconsole=+@/,6666@{host}/'
-        args = profile.get('args', default_args)
+        profile_args = profile.get('args')
+        if profile_args:
+            if 'archiso_http_srv=' in profile_args:
+                args = profile_args
+            else:
+                args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} {profile_args}'
+        else:
+            args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G copytoram=auto'
         return '\n'.join([
             '#!ipxe',
             f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',
