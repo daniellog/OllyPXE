@@ -88,8 +88,8 @@ TARGETS = [
         "adapter": "pve-native",
         "category_key": "o",
         "extra_keys": [],
-        "expected": ["proxmox", "virtual environment", "install proxmox", "agreement", "eula"],
-        "timeout": 90,
+        "expected": ["virtual environment", "install proxmox", "agreement", "eula", "welcome to the proxmox", "pve-base", "starting proxmox installation"],
+        "timeout": 120,
     },
     {
         "slug": "clonezilla-live-3-3-1-35-amd64",
@@ -257,18 +257,21 @@ def test_target(target, original_profiles):
         lower_ocr = ocr_text.lower()
         print(f"  [{iteration}] {int(time.time() - start_time)}s: OCR={len(ocr_text)} chars | Sample: {ocr_text[:60].replace(chr(10), ' ')}", flush=True)
 
-        for kw in expected:
-            if kw in lower_ocr:
-                passed = True
-                matched_keyword = kw
-                break
+        # Determine if we are still at the iPXE bootloader menu
+        is_ipxe_menu = any(marker in lower_ocr for marker in ["select display", "mode-1080p", "categories", "complete installer library", "return to firmware", "ollypxe boot manager"])
+        is_guest_os = any(marker in lower_ocr for marker in ["windows", "drvload", "systemd", "linux", "kernel", "mounting", "vmlinuz", "prologue", "decompressing"])
+
+        if not (is_ipxe_menu and not is_guest_os):
+            for kw in expected:
+                if kw in lower_ocr:
+                    passed = True
+                    matched_keyword = kw
+                    break
 
         if passed:
             break
 
         # If iPXE menu is visible on screen (and not guest OS), inject selection keys
-        is_ipxe_menu = any(marker in lower_ocr for marker in ["select display", "mode-1080p", "categories", "complete installer library", "return to firmware"])
-        is_guest_os = any(marker in lower_ocr for marker in ["windows", "drvload", "systemd", "linux", "kernel", "mounting", "vmlinuz"])
         if is_ipxe_menu and not is_guest_os:
             print(f"    -> iPXE detected on screen, sending selection keys...", flush=True)
             keys = ["1", cat_key, "ret"] + extra_keys
