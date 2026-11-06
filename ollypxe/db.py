@@ -61,6 +61,38 @@ def list_boot_events(limit=100):
         return []
 
 
+def record_kernel_log(client_ip, message):
+    now = time.time()
+    try:
+        with auth_db() as connection:
+            connection.execute(
+                'INSERT INTO kernel_logs (timestamp, client_ip, message) VALUES (?, ?, ?)',
+                (int(now), client_ip, message.strip())
+            )
+            connection.execute('DELETE FROM kernel_logs WHERE id NOT IN (SELECT id FROM kernel_logs ORDER BY id DESC LIMIT 5000)')
+    except (sqlite3.Error, OSError) as exc:
+        LOG.warning('Failed to persist kernel log: %s', exc)
+
+
+def list_kernel_logs(client_ip=None, limit=500):
+    try:
+        with auth_db() as connection:
+            if client_ip:
+                rows = connection.execute(
+                    'SELECT id, timestamp, client_ip, message FROM kernel_logs WHERE client_ip = ? ORDER BY id DESC LIMIT ?',
+                    (client_ip, limit)
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    'SELECT id, timestamp, client_ip, message FROM kernel_logs ORDER BY id DESC LIMIT ?',
+                    (limit,)
+                ).fetchall()
+            return [{'id': r[0], 'timestamp': r[1], 'client_ip': r[2], 'message': r[3]} for r in rows]
+    except (sqlite3.Error, OSError) as exc:
+        LOG.warning('Failed to list kernel logs: %s', exc)
+        return []
+
+
 @contextmanager
 def auth_db():
     ROOT.mkdir(parents=True, exist_ok=True)
@@ -79,6 +111,11 @@ def auth_db():
             'client_ip TEXT NOT NULL, stage TEXT NOT NULL, label TEXT NOT NULL, details TEXT NOT NULL DEFAULT \'\')'
         )
         connection.execute('CREATE INDEX IF NOT EXISTS idx_boot_events_ts ON boot_events(timestamp DESC)')
+        connection.execute(
+            'CREATE TABLE IF NOT EXISTS kernel_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, '
+            'client_ip TEXT NOT NULL, message TEXT NOT NULL)'
+        )
+        connection.execute('CREATE INDEX IF NOT EXISTS idx_kernel_logs_ip ON kernel_logs(client_ip, timestamp DESC)')
         columns = {row[1] for row in connection.execute('PRAGMA table_info(users)')}
         if 'role' not in columns:
             connection.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','user'))")

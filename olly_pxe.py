@@ -84,9 +84,11 @@ from ollypxe.db import (
     delete_user,
     enabled_admin_count,
     list_boot_events,
+    list_kernel_logs,
     list_users,
     password_hash,
     record_boot,
+    record_kernel_log,
     set_user_enabled,
     valid_password,
     valid_username,
@@ -174,7 +176,9 @@ from ollypxe.server import (
     App,
     _systemctl,
     docker_logs,
+    netconsole_listener,
     service_status,
+    start_netconsole,
 )
 
 # --- Re-export utility symbols ---
@@ -200,4 +204,5 @@ if __name__ == '__main__':
         if metadata().get(name, {}).get('scan_version') != SCAN_VERSION:
             kick_scan(name)
     threading.Thread(target=refresh_catalog_loop, daemon=True).start()
+    start_netconsole()
     ThreadingHTTPServer(('0.0.0.0', PORT), App).serve_forever()  # nosec B104

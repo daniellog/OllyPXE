@@ -30,6 +30,7 @@ services:
       OLLY_PXE_TRUSTED_PROXIES: "${OLLY_PXE_TRUSTED_PROXIES:-192.0.2.3}"
     ports:
       - "${OLLY_PXE_PORT:-16001}:16001"
+      - "${OLLY_PXE_NETCONSOLE_PORT:-6666}:6666/udp"
     volumes:
       - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
       - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos"

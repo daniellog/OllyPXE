@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -34,8 +35,10 @@ from ollypxe.db import (
     create_user,
     delete_user,
     list_boot_events,
+    list_kernel_logs,
     list_users,
     record_boot,
+    record_kernel_log,
     set_user_enabled,
     valid_password,
 )
@@ -123,6 +126,43 @@ def docker_logs(host=None, tail=100, limit=16000):
         text = str(entry.get('log', '')).rstrip('\n')
         lines.append(text)
     return '\n'.join(reversed(lines[-tail:]))[:limit]
+
+
+_NETCONSOLE_THREAD = None
+
+
+def netconsole_listener(port=6666):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(('0.0.0.0', port))
+        while True:
+            try:
+                data, addr = sock.recvfrom(65535)
+                if not data:
+                    continue
+                client_ip = addr[0]
+                text = data.decode('utf-8', 'replace')
+                record_kernel_log(client_ip, text)
+            except Exception as e:
+                LOG.debug('Netconsole read error: %s', e)
+    except OSError as e:
+        LOG.warning('Could not bind netconsole UDP port %s: %s', port, e)
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def start_netconsole(port=None):
+    global _NETCONSOLE_THREAD
+    if _NETCONSOLE_THREAD and _NETCONSOLE_THREAD.is_alive():
+        return _NETCONSOLE_THREAD
+    p = port or int(os.getenv('OLLY_PXE_NETCONSOLE_PORT', '6666'))
+    _NETCONSOLE_THREAD = threading.Thread(target=netconsole_listener, args=(p,), daemon=True)
+    _NETCONSOLE_THREAD.start()
+    return _NETCONSOLE_THREAD
 
 
 def _systemctl(*args):
@@ -706,6 +746,14 @@ class App(BaseHTTPRequestHandler):
                 self.reply(200, json.dumps(list_boot_events(200)), 'application/json')
             return
 
+        if path in ('/api/boots/logs', '/api/logs/kernel'):
+            if self.auth():
+                query = parse_qs(urlsplit(self.path).query)
+                client_ip = query.get('client_ip', [None])[0] or query.get('ip', [None])[0]
+                limit = int(query.get('limit', [500])[0]) if query.get('limit') else 500
+                self.reply(200, json.dumps(list_kernel_logs(client_ip=client_ip, limit=limit)), 'application/json')
+            return
+
         if path == '/api/settings':
             if self.auth():
                 self.reply(200, json.dumps(load_settings()), 'application/json')
@@ -865,6 +913,16 @@ class App(BaseHTTPRequestHandler):
                 self.reply(200, json.dumps({'username': self.user['username']}), 'application/json')
             except (ValueError, KeyError, TypeError) as exc:
                 self.reply(400, json.dumps({'error': str(exc)}), 'application/json')
+            return
+
+        if path in ('/api/boots/log', '/api/log'):
+            length = self.body_length(65536, allow_empty=False)
+            if length is None:
+                return
+            body = self.rfile.read(length).decode('utf-8', 'replace').strip()
+            if body:
+                record_kernel_log(self.client_ip, body)
+            self.reply(200, json.dumps({'status': 'ok'}), 'application/json')
             return
 
         if not self.auth() or not self.admin() or not self.csrf():

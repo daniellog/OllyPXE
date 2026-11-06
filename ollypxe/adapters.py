@@ -59,13 +59,18 @@ def boot_script(profile):
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/bootfiles/{slug}/debian-loop-hook.cpio || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /debian.iso || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'archiso':
         basedir = profile.get('archisobasedir', 'arch')
-        default_args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G'
+        default_args = f'ip=dhcp BOOTIF=01-${{netX/mac:hexhyp}} archiso_http_srv={base}/bootfiles/{slug}/ archisobasedir={basedir} cow_spacesize=4G netconsole=+@/,6666@{host}/'
         args = profile.get('args', default_args)
         has_lts = profile.get('has_lts', False)
         title = profile.get('title') or slug
-        items = ['item default Boot (Default Kernel)']
+        items = [
+            'item default Boot (Default Kernel)',
+            'item amd_hybrid Boot (AMD Hybrid / APU - amdgpu.sg_display=0)',
+            'item nvidia_hybrid Boot (NVIDIA Hybrid - Disable nouveau)',
+        ]
         if has_lts:
             items.append('item lts Boot (LTS Kernel)')
+            items.append('item amd_hybrid_lts Boot (AMD Hybrid LTS - amdgpu.sg_display=0)')
         items.append('item nomodeset Boot (Safe Graphics - nomodeset)')
         lines = [
             '#!ipxe',
@@ -79,12 +84,27 @@ def boot_script(profile):
             f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed',
             f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
             'boot || goto failed',
+            '',
+            ':amd_hybrid',
+            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} amdgpu.sg_display=0 || goto failed',
+            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
+            'boot || goto failed',
+            '',
+            ':nvidia_hybrid',
+            f'kernel {base}/bootfiles/{slug}/vmlinuz {args} modprobe.blacklist=nouveau nouveau.modeset=0 || goto failed',
+            f'initrd {base}/bootfiles/{slug}/initrd || goto failed',
+            'boot || goto failed',
         ]
         if has_lts:
             lines.extend([
                 '',
                 ':lts',
                 f'kernel {base}/bootfiles/{slug}/vmlinuz-lts {args} || goto failed',
+                f'initrd {base}/bootfiles/{slug}/initrd-lts || goto failed',
+                'boot || goto failed',
+                '',
+                ':amd_hybrid_lts',
+                f'kernel {base}/bootfiles/{slug}/vmlinuz-lts {args} amdgpu.sg_display=0 || goto failed',
                 f'initrd {base}/bootfiles/{slug}/initrd-lts || goto failed',
                 'boot || goto failed',
             ])

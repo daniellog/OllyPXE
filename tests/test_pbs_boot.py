@@ -48,6 +48,11 @@ class BootTests(unittest.TestCase):
         self.assertIn(f'archiso_http_srv=http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/', script)
         self.assertIn('archisobasedir=arch', script)
         self.assertIn('BOOTIF=01-${netX/mac:hexhyp}', script)
+        self.assertIn('netconsole=+@/,6666@', script)
+        self.assertIn('item amd_hybrid Boot (AMD Hybrid / APU - amdgpu.sg_display=0)', script)
+        self.assertIn('item nvidia_hybrid Boot (NVIDIA Hybrid - Disable nouveau)', script)
+        self.assertIn('amdgpu.sg_display=0', script)
+        self.assertIn('modprobe.blacklist=nouveau nouveau.modeset=0', script)
         self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz', script)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd', script)
         self.assertNotIn('vmlinuz-lts', script)
@@ -55,6 +60,7 @@ class BootTests(unittest.TestCase):
         profile_lts = {'kind': 'archiso', 'slug': 'cachyos', 'filename': 'cachyos.iso', 'title': 'CachyOS', 'has_lts': True}
         script_lts = pxe.boot_script(profile_lts)
         self.assertIn('item lts Boot (LTS Kernel)', script_lts)
+        self.assertIn('item amd_hybrid_lts Boot (AMD Hybrid LTS - amdgpu.sg_display=0)', script_lts)
         self.assertIn(f'kernel http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/vmlinuz-lts', script_lts)
         self.assertIn(f'initrd http://{pxe.HOST}:{pxe.PORT}/bootfiles/cachyos/initrd-lts', script_lts)
 
@@ -504,6 +510,47 @@ class BootTests(unittest.TestCase):
                 status_data = json.loads(status_res.read().decode())
                 self.assertIn('boot_events', status_data)
                 self.assertTrue(len(status_data['boot_events']) >= 2)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+    def test_kernel_logging_and_api(self):
+        def mock_auth(self_handler, browser=False):
+            self_handler.user = {'username': 'admin', 'role': 'admin', 'bootstrap': False}
+            return True
+        server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(pxe, 'ROOT', Path(directory)), \
+             patch.object(pxe, 'AUTH_DB', Path(directory) / 'users.sqlite3'), \
+             patch.object(pxe.App, 'auth', mock_auth):
+            thread.start()
+            try:
+                base = f'http://127.0.0.1:{server.server_port}'
+                # Direct DB insert check
+                pxe.record_kernel_log('192.0.2.99', '[    0.000000] Linux version 6.13.0')
+                logs = pxe.list_kernel_logs('192.0.2.99')
+                self.assertEqual(len(logs), 1)
+                self.assertIn('Linux version 6.13.0', logs[0]['message'])
+
+                # HTTP POST check
+                post_req = urllib.request.Request(
+                    base + '/api/boots/log',
+                    data=b'[    1.234567] amdgpu 0000:03:00.0: amdgpu: using IP block: gfx_v10_3',
+                    headers={'Content-Type': 'text/plain'},
+                    method='POST'
+                )
+                res = urlopen(post_req)
+                self.assertEqual(res.status, 200)
+
+                # HTTP GET check
+                get_res = urlopen(base + '/api/boots/logs')
+                self.assertEqual(get_res.status, 200)
+                items = json.loads(get_res.read().decode())
+                self.assertTrue(len(items) >= 2)
+                messages = [it['message'] for it in items]
+                self.assertTrue(any('amdgpu' in m for m in messages))
             finally:
                 server.shutdown()
                 thread.join()

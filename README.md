@@ -60,6 +60,7 @@ The application engine is implemented entirely in Python standard library—elim
 - **Asynchronous Task Queue**: Background daemon threads with non-blocking execution for scanning, downloading, deploying, and deleting large ISOs.
 - **Production-Grade Security**: `scrypt` password hashing, sliding-window login rate limiting (HTTP 429), reverse-proxy `X-Forwarded-For` verification, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
+- **Hybrid GPU & Remote Netconsole Diagnostics**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
 
 ---
 
@@ -115,7 +116,7 @@ OllyPXE analyzes the internal structure of scanned ISOs and assigns the optimal 
 | **`subiquity`** | Ubuntu Server | Netboot with cloud-init / Subiquity autoinstall source. |
 | **`dracut-cifs`** | Fedora Workstation, Bazzite | Dracut rootfs mounting over CIFS SMB share with LiveOS squashfs. |
 | **`debian-installer`** | Debian Netinst (12 / 13) | Chains debian-installer kernel/initrd with loop-mount CPIO hook (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`) preserving merged-usr. |
-| **`archiso`** | CachyOS, Arch Linux | HTTP netboot passing `BOOTIF` parameter for interface DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP. |
+| **`archiso`** | CachyOS, Arch Linux | HTTP netboot passing `BOOTIF` parameter for DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP. Includes hybrid GPU boot targets (AMD APU `amdgpu.sg_display=0`, NVIDIA hybrid) and netconsole logging. |
 | **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch with `toram`. |
 | **`windows`** | Windows 10, 11, Server | Boots `wimboot` kernel, mounts guest SMB share, executes `setup.exe` with injected drivers. |
 | **`generic-iso`** | Any El Torito bootable ISO | Emulates CD-ROM drive directly across HTTP via iPXE `sanboot`. |
@@ -140,6 +141,7 @@ All runtime variables are loaded from `.env` in the project root:
 | :--- | :--- | :--- |
 | `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.168.1.50`). |
 | `OLLY_PXE_PORT` | `16001` | External HTTP service port. |
+| `OLLY_PXE_NETCONSOLE_PORT` | `6666` | UDP port for incoming client kernel `netconsole` datagrams. |
 | `OLLY_PXE_USER` | `admin` | Bootstrap administrator username. |
 | `OLLY_PXE_PASSWORD` | *(Required)* | Bootstrap administrator password. |
 | `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Host path for extracted media, configs, databases, and TFTP root. |
