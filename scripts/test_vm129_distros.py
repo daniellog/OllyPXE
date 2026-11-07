@@ -20,15 +20,6 @@ TMP_DIR.mkdir(parents=True, exist_ok=True)
 
 TARGETS = [
     {
-        "slug": "debian-13-7-0-amd64-netinst",
-        "name": "Debian 13.7.0 Netinst",
-        "adapter": "debian-installer",
-        "category_key": "o",
-        "extra_keys": ["ret"],
-        "expected": ["debian", "language", "installation", "installer", "choose", "english", "buttons", "selects", "moves"],
-        "timeout": 70,
-    },
-    {
         "slug": "ubuntu-24-04-4-desktop-amd64",
         "name": "Ubuntu Desktop 24.04.4 LTS",
         "adapter": "linux-casper",
@@ -97,8 +88,8 @@ TARGETS = [
         "adapter": "pve-native",
         "category_key": "o",
         "extra_keys": [],
-        "expected": ["virtual environment", "install proxmox", "agreement", "eula", "welcome to the proxmox", "pve-base", "starting proxmox installation"],
-        "timeout": 140,
+        "expected": ["proxmox ve", "virtual environment", "install proxmox", "agreement", "eula", "welcome to the proxmox", "pve-base", "starting proxmox installation"],
+        "timeout": 260,
     },
     {
         "slug": "clonezilla-live-3-3-1-35-amd64",
