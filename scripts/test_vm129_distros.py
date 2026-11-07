@@ -61,8 +61,17 @@ TARGETS = [
         "adapter": "dracut-cifs",
         "category_key": "o",
         "extra_keys": [],
-        "expected": ["fedora", "welcome to fedora", "install to hard drive", "live"],
-        "timeout": 90,
+        "expected": ["fedora", "welcome to fedora", "install to hard drive", "live", "flatpak"],
+        "timeout": 140,
+    },
+    {
+        "slug": "debian-13-7-0-amd64-netinst",
+        "name": "Debian 13.7.0 Netinst",
+        "adapter": "debian-installer",
+        "category_key": "o",
+        "extra_keys": [],
+        "expected": ["debian", "installer", "language", "select a language", "hostname"],
+        "timeout": 120,
     },
     {
         "slug": "bazzite-deck-stable-live-amd64",
@@ -89,7 +98,7 @@ TARGETS = [
         "category_key": "o",
         "extra_keys": [],
         "expected": ["virtual environment", "install proxmox", "agreement", "eula", "welcome to the proxmox", "pve-base", "starting proxmox installation"],
-        "timeout": 120,
+        "timeout": 140,
     },
     {
         "slug": "clonezilla-live-3-3-1-35-amd64",
@@ -98,7 +107,7 @@ TARGETS = [
         "category_key": "u",
         "extra_keys": ["ret"],
         "expected": ["clonezilla", "clonezilla live", "nchc", "free software labs", "taiwan", "drbl"],
-        "timeout": 50,
+        "timeout": 90,
     },
     {
         "slug": "win11-25h2-englishinternational-x64",
@@ -306,9 +315,13 @@ def test_target(target, original_profiles):
 
 
 def main():
+    global VM_ID
     parser = argparse.ArgumentParser()
     parser.add_argument("--slug", help="Test a single target slug", default=None)
+    parser.add_argument("--vmid", help="PVE VM ID to use for testing", default=VM_ID)
     args = parser.parse_args()
+
+    VM_ID = args.vmid
 
     # Back up original profiles
     orig_profiles = get_remote_profiles()

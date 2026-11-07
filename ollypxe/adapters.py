@@ -47,16 +47,18 @@ def boot_script(profile):
             ''
         ])
     if profile['kind'] == 'clonezilla-live':
-        args = profile['args']
+        raw_args = profile.get('args', '')
+        args = ' '.join(tok for tok in raw_args.split() if not tok.startswith('vga='))
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'dracut-cifs':
         vol = profile.get('volume') or 'Bazzite-Live'
         args = profile.get('args', f"root=live:CDLABEL={vol} rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{host}/raw-isos/{profile['filename']} enforcing=0 quiet")
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
-        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw quiet splash=silent || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
+        return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic ramdisk_size=16777216 rw console=tty0 earlycon=efifb || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /proxmox.iso || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'debian-installer':
-        args = profile.get('args', 'vga=788 preseed/early_command="insmod /loop.ko; mkdir -p /cdrom; mount -t iso9660 -o loop /debian.iso /cdrom" --- quiet')
+        raw_args = profile.get('args', 'preseed/early_command="insmod /loop.ko; mkdir -p /cdrom; mount -t iso9660 -o loop /debian.iso /cdrom" --- quiet')
+        args = ' '.join(tok for tok in raw_args.split() if not tok.startswith('vga='))
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/bootfiles/{slug}/debian-loop-hook.cpio || goto failed', f'initrd {base}/isos/{quote(profile["filename"])} /debian.iso || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'archiso':
         basedir = profile.get('archisobasedir', 'arch')
