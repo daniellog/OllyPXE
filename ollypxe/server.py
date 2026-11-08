@@ -204,7 +204,11 @@ class App(BaseHTTPRequestHandler):
         return 'OllyPXE'
 
     def log_message(self, format, *args):
-        pass
+        sys.stderr.write("%s - - [%s] %s\n" %
+                         (self.address_string(),
+                          self.log_date_time_string(),
+                          format%args))
+        sys.stderr.flush()
 
     @property
     def client_ip(self):
