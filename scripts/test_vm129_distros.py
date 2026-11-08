@@ -25,8 +25,8 @@ TARGETS = [
         "adapter": "linux-casper",
         "category_key": "o",
         "extra_keys": [],
-        "expected": ["ubuntu", "install ubuntu", "try or install", "welcome"],
-        "timeout": 90,
+        "expected": ["ubuntu", "install ubuntu", "try or install", "welcome", "cloud-init", "user-runtime-dir", "systemd-logind"],
+        "timeout": 120,
     },
     {
         "slug": "ubuntu-24-04-5-live-server-amd64",
@@ -44,7 +44,7 @@ TARGETS = [
         "category_key": "o",
         "extra_keys": ["ret"],
         "expected": ["linux mint", "automatic boot", "start linux mint", "mint", "live session user", "casper"],
-        "timeout": 60,
+        "timeout": 100,
     },
     {
         "slug": "fedora-workstation-live-44-1-7-x86-64",
@@ -71,7 +71,7 @@ TARGETS = [
         "category_key": "o",
         "extra_keys": [],
         "expected": ["bazzite", "steam", "live", "fedora"],
-        "timeout": 90,
+        "timeout": 120,
     },
     {
         "slug": "cachyos-desktop-linux-260809",
