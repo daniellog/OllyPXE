@@ -12,9 +12,9 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 
 | Host / Target | Address / Endpoint | Purpose / Function |
 | :--- | :--- | :--- |
-| **`example-pxe`** | `192.0.2.53` | Production Docker host executing OllyPXE stack (`pxe`, `tftp`, `smb`). |
+| **`example-pxe`** | `192.0.2.53` | Production Docker host executing OllyPXE stack (`pxe`, `tftp`, `smb`). Port `16001`. |
 | **`router.example.lan`** | `192.0.2.1` | OPNsense gateway; authoritative DHCP providing Option 66 (`192.0.2.53`) and Option 67 (`ipxe.efi` / `undionly.kpxe`). |
-| **`python.example.lan`** | `192.0.2.23` | Proxmox VE hypervisor hosting automated boot testing VM 129 (`pxe-test`). |
+| **`python.example.lan`** | `192.0.2.23` | Proxmox VE hypervisor hosting automated boot testing VMs: VM 129 (`pxe-test`) and VM 131 (`legion-s7-16arha7`, UEFI OVMF). |
 | **`infra.example.lan`** | `192.0.2.26` | Control node; runs deployment scripts and OCR test verification tools. |
 | **`vault.example.lan`** | `https://vault.example.com` | OpenBao secrets vault. Namespace: `secret/example/olly-pxe`. |
 
@@ -28,7 +28,7 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 - **Pre-commit Cleanliness**: Stage only target files. Inspect `git status` and `git diff` before committing.
 
 ### 2. Dependency Philosophy
-- **Zero External PIP Packages**: `olly_pxe.py` must use Python standard library only.
+- **Zero External PIP Packages**: `olly_pxe.py` and `ollypxe/*` must use the Python standard library only.
 - **System Utilities**: Relies on host/container system tools (`7z`, `wimlib-imagex`, `dnsmasq`, `smbd`). Never introduce Python wrapper packages when system binaries suffice.
 
 ### 3. Asynchronous Operations & Task Engine
@@ -64,33 +64,44 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 
 ---
 
-## Automated PXE Boot Verification (VM 129)
+## Automated PXE Boot Verification
 
-HomeLAN provides a dedicated Proxmox test VM (`pxe-test`, VMID `129`) on `python.example.lan` (`192.0.2.23`) for validating network boot sequences without physical hardware:
+HomeLAN provides dedicated Proxmox test VMs on `python.example.lan` (`192.0.2.23`):
+- **VM 129 (`pxe-test`)**: Standard test VM.
+- **VM 131 (`legion-s7-16arha7`)**: UEFI/OVMF, TPM 2.0 reference test VM.
 
-### Testing Procedure
+### Automated Test Harness
+
+The automated test runner `/opt/OllyPXE/scripts/test_vm129_distros.py` isolates a single target profile in `/var/lib/olly-pxe/profiles.json` on `192.0.2.53`, starts the VM, polls screendumps from `qm monitor`, and validates successful boot via OCR:
+
+```bash
+# Test all verified distributions on VM 131
+python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131
+
+# Test a single distribution profile
+python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131 --slug cachyos-desktop-linux-260809
+
+# Dry-run validation (checks SSH connectivity and JSON without touching VM)
+python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131 --dry-run
+```
+
+### Manual Testing Procedure
 
 ```bash
 # 1. Start the PXE test VM
-ssh root@192.0.2.23 "qm start 129"
+ssh root@192.0.2.23 "qm start 131"
 
 # 2. Monitor and send key sequences
 # Hotkeys (A=All, O=OS, U=Utilities, L=Local, F=Firmware) switch categories.
 # In iPXE, Enter immediately boots the category default item.
 # To navigate to non-default items, send category key, Down arrows, then Return:
-ssh root@192.0.2.23 "qm sendkey 129 o && qm sendkey 129 down && qm sendkey 129 ret"
+ssh root@192.0.2.23 "qm sendkey 131 o && qm sendkey 131 down && qm sendkey 131 ret"
 
 # 3. Capture screen and run OCR on infra node
-ssh root@192.0.2.23 'echo "screendump /tmp/pxe-boot.ppm" | qm monitor 129 && ppmtojpeg /tmp/pxe-boot.ppm > /tmp/pxe-boot.jpg'
+ssh root@192.0.2.23 'echo "screendump /tmp/pxe-boot.ppm" | qm monitor 131 && ppmtojpeg /tmp/pxe-boot.ppm > /tmp/pxe-boot.jpg'
 scp root@192.0.2.23:/tmp/pxe-boot.jpg /tmp/pxe-boot.jpg
 tesseract /tmp/pxe-boot.jpg /tmp/pxe-ocr-result && cat /tmp/pxe-ocr-result.txt
 ```
-
-### Direct-Boot Testing Shortcut
-To test a specific ISO without keyboard timing constraints:
-1. Temporarily edit `/var/lib/olly-pxe/profiles.json` on `192.0.2.53` and set `enabled: false` on unwanted profiles so the target ISO becomes `os_items[0]` (the category default).
-2. Boot VM 129 and let it auto-select.
-3. Restore original `profiles.json` after validation.
 
 ---
 
@@ -131,7 +142,7 @@ The project enforces zero-external-pip dependencies at runtime, but uses standar
 
 - **SAST (Bandit)**: Scans for shell injection, unsafe deserialization, and insecure stdlib usage:
   ```bash
-  bandit -r olly_pxe.py generate_menu_png.py -ll
+  bandit -r olly_pxe.py ollypxe generate_menu_png.py -ll
   ```
 - **Linter & Style (Ruff)**: Fast Python linting and syntax validation:
   ```bash
@@ -149,18 +160,17 @@ The project enforces zero-external-pip dependencies at runtime, but uses standar
 
 ---
 
-## Target Catalog Verification Status (VM 129 / python.example.lan)
+## Target Catalog Verification Status (Proxmox python.example.lan)
 
 | Operating System / Image | Adapter | Status | Verification Notes |
 | :--- | :--- | :--- | :--- |
-| **Ubuntu Desktop 24.04.4 LTS** | `linux-casper` (casper-cifs) | Verified | Verified boot via iPXE Casper CIFS loopback hook. |
-| **Ubuntu Server 24.04.5 LTS** | `linux-casper` (casper-cifs) | Verified | Verified live installer netboot with dynamic CIFS ISO loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion and launching Subiquity interactive installer. |
-| **Linux Mint 22.3 Cinnamon** | `casper-cifs` | Verified | Verified Casper CIFS loopback boot to live desktop. |
-| **Fedora Workstation 44** | `dracut-cifs` | Verified | Extended layout parser to support `boot/x86_64/loader/{linux,initrd}` and `liveos/squashfs.img`. |
-| **Bazzite Deck / AMD** | `dracut-cifs` | Verified | Verified Dracut CIFS live boot adapter. |
-| **Debian 13.7.0 Netinst** | `debian-installer` | Verified | Verified boot via loop hook CPIO injection (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`). Preserves merged `/usr`, auto-mounts ISO to `/cdrom`, passes `cdrom-detect`, configures DHCP, and reaches installer hostname setup. |
-| **Windows 11 (25H2 x64)** | `windows` (wimboot) | Verified | Wimboot with VirtIO driver injection (`netkvm`, `vioscsi`, `viostor`). `startup.bat` uses `find` for IPv4 carrier detection and mounts `\\192.0.2.53\isos` to `Z:` automatically, launching Windows Setup GUI unattended. |
-| **CachyOS Desktop Linux (260809)** | `archiso` | Verified | Verified HTTP boot with `BOOTIF=01-${netX/mac:hexhyp}` for interface DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP and launching KDE Plasma session. |
-| **Proxmox VE 9.2-1** | `pve-native` | Verified | Verified native initrd ISO boot to PVE GUI installer. Requires >= 8192MB VM RAM under UEFI to avoid EFI out-of-resources allocation failure. |
-| **Clonezilla Live 3.3.1-35** | `clonezilla-live` | Verified | Verified HTTP fetch of vmlinuz and initrd with toram parameter, reaching NCHC curses backup/restore menu. |
-
+| **CachyOS Desktop Linux (260809)** | `archiso` | **Verified** | Verified HTTP boot with `BOOTIF=01-${netX/mac:hexhyp}` for interface DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP and launching KDE Plasma session (37s on VM 131). |
+| **Ubuntu Desktop 24.04.4 LTS** | `linux-casper` (casper-cifs) | **Verified** | Verified boot via iPXE Casper CIFS loopback hook, launching GNOME desktop shell (54s on VM 131). |
+| **Ubuntu Server 24.04.5 LTS** | `linux-casper` (casper-cifs) | **Verified** | Verified live installer netboot with dynamic CIFS ISO loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion and launching Subiquity interactive installer (67s on VM 131). |
+| **Linux Mint 22.3 Cinnamon** | `casper-cifs` | **Verified** | Verified Casper CIFS loopback boot to live Cinnamon desktop (66s on VM 131). |
+| **Fedora Workstation 44** | `dracut-cifs` | **Verified** | Extended layout parser to support `boot/x86_64/loader/{linux,initrd}` and `liveos/squashfs.img`. Verified boot to live desktop (45s on VM 131). |
+| **Bazzite Deck / AMD** | `dracut-cifs` | **Verified** | Verified Dracut CIFS live boot adapter to Steam Deck live environment (56s on VM 131). |
+| **Debian 13.7.0 Netinst** | `debian-installer` | **Verified** | Verified boot via loop hook CPIO injection (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`). Preserves merged `/usr`, auto-mounts ISO to `/cdrom`, passes `cdrom-detect`, configures DHCP, and reaches installer language setup (92s on VM 131). |
+| **Windows 11 (25H2 x64)** | `windows` (wimboot) | **Verified** | Wimboot with VirtIO driver injection (`netkvm`, `vioscsi`, `viostor`). `startup.bat` uses `find` for IPv4 carrier detection and mounts `\\192.0.2.53\isos` to `Z:` automatically, launching Windows Setup GUI unattended. |
+| **Proxmox VE 9.2-1** | `pve-native` | **Verified** | Native initrd ISO boot to PVE GUI installer. Requires >= 8192MB VM RAM under UEFI to avoid EFI out-of-resources allocation failure. |
+| **Clonezilla Live 3.3.1-35** | `clonezilla-live` | **Verified** | Verified HTTP fetch of vmlinuz and initrd with `toram` parameter, reaching NCHC curses backup/restore menu. |

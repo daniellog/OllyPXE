@@ -4,9 +4,26 @@
 
 # OllyPXE
 
-OllyPXE is a high-performance, self-hosted network boot manager and web management interface. It provides an interactive, graphical iPXE boot environment that chain-loads modern operating system installers and diagnostic utilities over HTTP, TFTP, and SMB.
+OllyPXE is a high-performance, self-hosted network boot manager and web management portal. It combines the drop-and-boot simplicity of tools like iVentoy with standard, open-source netboot protocols—operating without proprietary virtual-drive drivers, kernel patches, or binary blobs.
 
-The application engine is implemented entirely in Python standard library—eliminating third-party package dependencies—and is packaged as a lightweight, multi-service Docker stack.
+Drop raw ISOs into your storage directory (`/mnt/isos`), and OllyPXE automatically inspects OS metadata, assigns the optimal boot adapter (Casper CIFS, Dracut CIFS, Archiso HTTP, Debian loop-mount hook, or Windows wimboot), generates graphical 1080p iPXE menus, and boots clients across HTTP, TFTP, and SMB.
+
+The application engine is implemented entirely in the Python standard library—zero third-party `pip` dependencies—packaged as a lightweight, multi-service Docker stack.
+
+---
+
+## OllyPXE vs. iVentoy
+
+| Feature | OllyPXE | iVentoy |
+| :--- | :--- | :--- |
+| **User Experience** | Drop ISOs in directory -> Auto-detected in web UI | Drop ISOs in directory -> Auto-detected in web UI |
+| **Backend & Licensing** | 100% Open source (Python stdlib, iPXE, Samba, dnsmasq) | Closed-source proprietary backend blob |
+| **Boot Mechanism** | Native distro netboot hooks (`casper-cifs`, `dracut-cifs`, `archiso` HTTP, `debian-installer` loop hook) | Proprietary UEFI/BIOS virtual block device driver interception |
+| **Kernel Compatibility** | Upstream native; immune to UEFI Secure Boot / kernel lockdown driver blocks | Can break on new kernels or hypervisors when hook drivers fail |
+| **RAM Footprint on Client** | Near-zero overhead; streams rootfs or CIFS loopback mounts directly | Depends on driver buffer; sometimes forces full ISO into RAM |
+| **Windows Deployment** | `wimboot` + automated VirtIO injection (`netkvm`, `viostor`, `vioscsi`) + SMB auto-mount | Generic ISO virtualization driver |
+| **Early Telemetry** | Integrated Netconsole listener (UDP 6666) captures early kernel `printk` | Basic web boot status |
+| **Customization** | Native iPXE scripts, full control over kernel cmdline per distro | Configuration limited to iVentoy UI options |
 
 ---
 
@@ -45,7 +62,7 @@ The application engine is implemented entirely in Python standard library—elim
 | **1. DHCP Discovery** | UDP:67/68 | Authoritative DHCP (OPNsense) | Client receives IP address, next-server pointer (`Option 66`), and boot filename (`Option 67`). |
 | **2. iPXE Bootstrap** | TFTP:69 | `olly-pxe-tftp` (`dnsmasq`) | Transfers `ipxe.efi` (UEFI) or `undionly.kpxe` (BIOS) containing embedded script `embed.ipxe`. |
 | **3. Menu & Assets** | HTTP:16001 | `olly-pxe` (Python core) | Loads graphical console background, menu definitions, kernels, and initial ramdisks. |
-| **4. Media Transport** | HTTP / SMB | `olly-pxe` / `olly-pxe-smb` | Linux distros fetch rootfs/squashfs via HTTP; Windows WinPE maps SMB guest share to launch `setup.exe`. |
+| **4. Media Transport** | HTTP / SMB | `olly-pxe` / `olly-pxe-smb` | Linux distros fetch rootfs/squashfs via HTTP or CIFS; Windows WinPE maps SMB guest share to launch `setup.exe`. |
 
 ---
 
@@ -53,14 +70,34 @@ The application engine is implemented entirely in Python standard library—elim
 
 - **Graphical iPXE Console**: Full 1080p GOP framebuffer menu for UEFI clients, 1024x768 low-resolution option, and text-mode fallback for legacy BIOS.
 - **Deep ISO Introspection**: Scans ISO metadata using `7z` to extract release information (`.disk/info`, `os-release`, `.treeinfo`, El Torito catalogs, Windows WIM XML).
-- **Tailored Boot Adapters**: Custom boot flows for Proxmox VE, Proxmox Backup Server, Debian, Ubuntu Casper, Clonezilla Live, and Windows Setup.
+- **Native Boot Adapters**: Custom, rock-solid boot flows for Ubuntu Casper, Linux Mint, Debian Netinst, Fedora/Bazzite Dracut, Archiso/CachyOS, Proxmox VE/PBS, Clonezilla Live, and Windows Setup.
 - **Universal HTTP `sanboot` Fallback**: Direct HTTP block-device emulation for any bootable ISO without requiring manual extraction.
 - **Windows Driver Injection**: Automatic extraction of VirtIO storage/NIC drivers and custom `.zip` driver package integration into `boot.wim`.
-- **Pure Python Standard Library**: No `pip` dependencies; fast container startup, zero dependency drift, and minimal footprint.
+- **Pure Python Standard Library**: No external `pip` dependencies; fast container startup, zero dependency drift, and minimal footprint.
 - **Asynchronous Task Queue**: Background daemon threads with non-blocking execution for scanning, downloading, deploying, and deleting large ISOs.
 - **Production-Grade Security**: `scrypt` password hashing, sliding-window login rate limiting (HTTP 429), reverse-proxy `X-Forwarded-For` verification, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
-- **Hybrid GPU & Remote Netconsole Diagnostics**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
+- **Remote Netconsole Telemetry**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
+- **Automated Boot Test Suite**: Built-in test automation script (`scripts/test_vm129_distros.py`) for validating PXE boot on Proxmox hypervisors using QEMU screendumps and Tesseract OCR.
+
+---
+
+## ISO Boot Adapters & Distro Support
+
+OllyPXE analyzes the internal layout of scanned ISOs and assigns the optimal native boot adapter:
+
+| Adapter | Target Systems | Boot Mechanism | Status |
+| :--- | :--- | :--- | :--- |
+| **`archiso`** | CachyOS, Arch Linux | HTTP netboot passing `BOOTIF` parameter for DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP. Includes hybrid GPU boot targets (AMD APU `amdgpu.sg_display=0`, NVIDIA hybrid) and netconsole logging. | **Verified** |
+| **`casper-cifs` / `linux-casper`** | Ubuntu Desktop 24.04, Linux Mint 22.x | Boots kernel/initrd over HTTP with dynamic Casper CIFS loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion. | **Verified** |
+| **`subiquity`** | Ubuntu Server 24.04 | Netboot with dynamic CIFS loop-mount hook launching Subiquity interactive installer. | **Verified** |
+| **`dracut-cifs`** | Fedora Workstation 44, Bazzite | Dracut rootfs mounting over CIFS SMB share with LiveOS squashfs (`boot/x86_64/loader/linux` and `liveos/squashfs.img`). | **Verified** |
+| **`debian-installer`** | Debian Netinst (12 / 13) | Chains debian-installer kernel/initrd with loop-mount CPIO hook (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`) preserving merged `/usr`, passing `cdrom-detect`. | **Verified** |
+| **`windows`** | Windows 10, 11, Server | Boots `wimboot` kernel, auto-injects VirtIO drivers into `boot.wim`, mounts SMB share, and launches `setup.exe` unattended. | **Verified** |
+| **`pve-native`** | Proxmox VE 7.x / 8.x / 9.x | Injects ISO directly into RAM disk (`/proxmox.iso`) alongside kernel and initrd. Requires >= 8192 MB VM RAM under UEFI. | **Verified** |
+| **`pbs-native`** | Proxmox Backup Server | Native RAM disk injection with PBS root installation arguments. | **Verified** |
+| **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch with `toram`. | **Verified** |
+| **`generic-iso`** | Any El Torito bootable ISO | Emulates CD-ROM drive directly across HTTP via iPXE `sanboot`. | Supported |
 
 ---
 
@@ -91,6 +128,8 @@ State is retained on the Docker host across container updates and rebuilds.
 │   ├── tasks.py             # Background task runner, deploy workers, catalog management
 │   ├── util.py              # Safe filesystem helpers, subprocess runners
 │   └── web.py               # HTML/CSS/JS frontend template renderers
+├── scripts/                 # Operational and testing scripts
+│   └── test_vm129_distros.py # Automated Proxmox VM network boot OCR test runner
 └── tests/                   # Comprehensive regression test suite
 ```
 
@@ -101,25 +140,6 @@ State is retained on the Docker host across container updates and rebuilds.
 | `${OLLY_PXE_DATA_DIR}` (`/var/lib/olly-pxe`) | `/var/lib/olly-pxe` | Profiles, local database, extracted kernels, initrds, injected `boot.wim`, TFTP binaries |
 | `${OLLY_PXE_ISO_DIR_HOST}` (`/mnt/isos`) | `/mnt/isos` | Raw ISO files managed via the Web UI |
 | `${OLLY_DOCKER_LOG_DIR}` | `/docker-logs:ro` | Read-only container logs for Web UI service log streaming |
-
----
-
-## ISO Boot Adapters
-
-OllyPXE analyzes the internal structure of scanned ISOs and assigns the optimal boot adapter:
-
-| Adapter | Target Systems | Boot Mechanism |
-| :--- | :--- | :--- |
-| **`pve-native`** | Proxmox VE 7.x / 8.x / 9.x | Injects ISO directly into RAM disk (`/proxmox.iso`) alongside kernel and initrd. |
-| **`pbs-native`** | Proxmox Backup Server | Native RAM disk injection with PBS root installation arguments. |
-| **`casper-cifs` / `linux-casper`** | Ubuntu Desktop, Ubuntu Server, Linux Mint | Boots kernel/initrd over HTTP with dynamic Casper CIFS loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion. |
-| **`subiquity`** | Ubuntu Server | Netboot with cloud-init / Subiquity autoinstall source. |
-| **`dracut-cifs`** | Fedora Workstation, Bazzite | Dracut rootfs mounting over CIFS SMB share with LiveOS squashfs. |
-| **`debian-installer`** | Debian Netinst (12 / 13) | Chains debian-installer kernel/initrd with loop-mount CPIO hook (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`) preserving merged-usr. |
-| **`archiso`** | CachyOS, Arch Linux | HTTP netboot passing `BOOTIF` parameter for DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP. Includes hybrid GPU boot targets (AMD APU `amdgpu.sg_display=0`, NVIDIA hybrid) and netconsole logging. |
-| **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch with `toram`. |
-| **`windows`** | Windows 10, 11, Server | Boots `wimboot` kernel, mounts guest SMB share, executes `setup.exe` with injected drivers. |
-| **`generic-iso`** | Any El Torito bootable ISO | Emulates CD-ROM drive directly across HTTP via iPXE `sanboot`. |
 
 ---
 
@@ -139,7 +159,7 @@ All runtime variables are loaded from `.env` in the project root:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.168.1.50`). |
+| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.0.2.53`). |
 | `OLLY_PXE_PORT` | `16001` | External HTTP service port. |
 | `OLLY_PXE_NETCONSOLE_PORT` | `6666` | UDP port for incoming client kernel `netconsole` datagrams. |
 | `OLLY_PXE_USER` | `admin` | Bootstrap administrator username. |
@@ -324,6 +344,18 @@ Run the test suite:
 
 ```bash
 python3 -m unittest discover -s tests -v
+```
+
+### Automated Hypervisor Boot Testing
+
+OllyPXE includes an automated VM boot testing script that starts a Proxmox VM, monitors the boot sequence via QEMU monitor screendumps, and verifies milestones with Tesseract OCR:
+
+```bash
+# Test all verified distributions on VM 131
+python3 scripts/test_vm129_distros.py --vmid 131
+
+# Test a single profile
+python3 scripts/test_vm129_distros.py --vmid 131 --slug cachyos-desktop-linux-260809
 ```
 
 ### Security & Quality Scanning
