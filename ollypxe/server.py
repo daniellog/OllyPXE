@@ -573,7 +573,10 @@ class App(BaseHTTPRequestHandler):
 
         if path.startswith('/grub/') and path.endswith('.cfg'):
             slug = path[6:-4]
-            p = next((p for p in profiles() if p['slug'] == slug and p.get('enabled')), None)
+            enabled_profiles = [pr for pr in profiles() if pr.get('enabled')]
+            p = next((pr for pr in enabled_profiles if pr['slug'] == slug), None)
+            if not p and slug == 'default' and enabled_profiles:
+                p = enabled_profiles[0]
             if p:
                 record_boot(self.client_ip, p.get('name') or p.get('filename') or slug, stage='select', details="GRUB config")
                 self.reply(200, grub_config(p), 'text/plain; charset=utf-8')
