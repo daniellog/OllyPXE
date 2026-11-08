@@ -59,6 +59,16 @@ class BootTests(unittest.TestCase):
         self.assertNotIn('item default', script)
         self.assertNotIn('item amd_hybrid', script)
 
+        profile_nbd = {'kind': 'archiso-nbd', 'slug': 'cachyos', 'filename': 'cachyos.iso', 'title': 'CachyOS'}
+        script_nbd = pxe.boot_script(profile_nbd)
+        self.assertIn(f'chain http://{pxe.HOST}:{pxe.PORT}/assets/grub.efi || goto failed', script_nbd)
+
+        grub_cfg = pxe.grub_config(profile_nbd)
+        self.assertIn('loopback loop (http,', grub_cfg)
+        self.assertIn('linux (loop)', grub_cfg)
+        self.assertIn('archiso_nbd_srv=', grub_cfg)
+        self.assertIn('initrd (loop)', grub_cfg)
+
         profile_with_args = {
             'kind': 'archiso', 'slug': 'cachyos', 'filename': 'cachyos.iso',
             'args': 'cow_spacesize=10G copytoram=auto module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes'

@@ -745,6 +745,10 @@ def deploy_iso(filename, inject_drivers=False):
     profile = {'slug': slug, 'filename': filename, 'kind': kind, 'title': iso.stem, 'enabled': True}
     if injected:
         profile['inject_drivers'] = True
+    if meta.get('kernel_path'):
+        profile['kernel_path'] = meta['kernel_path']
+    if meta.get('initrd_path'):
+        profile['initrd_path'] = meta['initrd_path']
     if kind == 'clonezilla-live':
         profile['args'] = meta['boot_args']
     if kind == 'dracut-cifs':

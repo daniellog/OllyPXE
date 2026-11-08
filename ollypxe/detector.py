@@ -445,11 +445,32 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
         airootfs_path = next((p for p in paths if p.endswith(('/airootfs.sfs', '/airootfs.erofs'))), None)
         basedir = airootfs_path.split('/')[0] if airootfs_path and '/' in airootfs_path else 'arch'
         meta['archisobasedir'] = basedir
+        k_list = [p for p in paths if p.startswith('arch/boot/') and 'vmlinuz' in p]
+        i_list = [p for p in paths if p.startswith('arch/boot/') and ('initramfs' in p or 'initrd' in p)]
+        default_k = next((p for p in k_list if 'lts' not in p.lower()), k_list[0] if k_list else None)
+        default_i = next((p for p in i_list if 'lts' not in p.lower() and 'fallback' not in p.lower()), i_list[0] if i_list else None)
+        if default_k:
+            meta['kernel_path'] = '/' + default_k
+        if default_i:
+            meta['initrd_path'] = '/' + default_i
         args = archiso_args_fn(paths, read)
         if args:
             meta['boot_args'] = args
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Archiso zero-extraction boot via HTTP loopback and NBD.')
         meta['evidence'].append('archiso layout with airootfs and kernel: direct boot via HTTP loopback + NBD')
+    elif layout_adapter == 'linux-casper':
+        if 'casper/vmlinuz' in paths:
+            meta['kernel_path'] = '/casper/vmlinuz'
+        key = 'casper/initrd' if 'casper/initrd' in paths else ('casper/initrd.lz' if 'casper/initrd.lz' in paths else None)
+        if key:
+            meta['initrd_path'] = '/' + key
+    elif layout_adapter == 'dracut-cifs':
+        vmlinuz_path = paths.get('images/pxeboot/vmlinuz') or paths.get('boot/x86_64/loader/linux')
+        initrd_path = paths.get('images/pxeboot/initrd.img') or paths.get('boot/x86_64/loader/initrd')
+        if vmlinuz_path:
+            meta['kernel_path'] = '/' + vmlinuz_path
+        if initrd_path:
+            meta['initrd_path'] = '/' + initrd_path
     elif layout_adapter == 'debian-installer':
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Debian debian-installer netinst with loop-mounted ISO.')
         meta['evidence'].append('install.amd/{vmlinuz,initrd.gz}: debian-installer netinst layout')

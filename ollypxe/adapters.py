@@ -31,10 +31,30 @@ def grub_config(profile):
     host, port = _get_host_port()
     filename = profile['filename']
     slug = profile['slug']
-    kernel_path = profile.get('kernel_path', '/arch/boot/x86_64/vmlinuz-linux-cachyos')
-    initrd_path = profile.get('initrd_path', '/arch/boot/x86_64/initramfs-linux-cachyos.img')
-    nbd_name = profile.get('nbd_export', slug)
-    boot_args = profile.get('args', 'cow_spacesize=10G copytoram=n module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes')
+    kind = profile.get('kind', 'generic-iso')
+
+    if kind == 'archiso-nbd':
+        kernel_path = profile.get('kernel_path', '/arch/boot/x86_64/vmlinuz-linux-cachyos')
+        initrd_path = profile.get('initrd_path', '/arch/boot/x86_64/initramfs-linux-cachyos.img')
+        nbd_name = profile.get('nbd_export', slug)
+        boot_args = profile.get('args', 'cow_spacesize=10G copytoram=n module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes')
+        cmdline = f"ip=dhcp archiso_nbd_srv={host} archiso_nbd_name={nbd_name} {boot_args}"
+    elif kind == 'linux-casper':
+        kernel_path = profile.get('kernel_path', '/casper/vmlinuz')
+        initrd_path = profile.get('initrd_path', '/casper/initrd')
+        default_args = f"boot=casper ip=dhcp cifsiso=//{host}/raw-isos/{filename} ---"
+        boot_args = profile.get('args') or default_args
+        cmdline = f"{boot_args}"
+    elif kind == 'dracut-cifs':
+        kernel_path = profile.get('kernel_path', '/images/pxeboot/vmlinuz')
+        initrd_path = profile.get('initrd_path', '/images/pxeboot/initrd.img')
+        vol = profile.get('volume') or 'LiveOS'
+        boot_args = profile.get('args', f"root=live:CDLABEL={vol} rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{host}/raw-isos/{filename} enforcing=0 quiet")
+        cmdline = f"{boot_args}"
+    else:
+        kernel_path = profile.get('kernel_path', '/boot/vmlinuz')
+        initrd_path = profile.get('initrd_path', '/boot/initrd')
+        cmdline = profile.get('args', 'ip=dhcp')
 
     return '\n'.join([
         'set timeout=0',
@@ -44,7 +64,7 @@ def grub_config(profile):
         '    insmod loopback',
         '    insmod iso9660',
         f'    loopback loop (http,{host}:{port})/isos/{filename}',
-        f'    linux (loop){kernel_path} ip=dhcp archiso_nbd_srv={host} archiso_nbd_name={nbd_name} {boot_args}',
+        f'    linux (loop){kernel_path} {cmdline}',
         f'    initrd (loop){initrd_path}',
         '}',
         ''
@@ -58,7 +78,7 @@ def boot_script(profile):
     if profile['kind'] == 'archiso-nbd':
         return '\n'.join([
             '#!ipxe',
-            f'chain {base}/assets/grubtest.efi || goto failed',
+            f'chain {base}/assets/grub.efi || goto failed',
             ':failed',
             'shell',
             ''
