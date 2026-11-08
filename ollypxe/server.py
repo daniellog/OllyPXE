@@ -607,6 +607,14 @@ class App(BaseHTTPRequestHandler):
             self.file(app_assets / 'menu-low.png', 'image/png')
             return
 
+        if path.startswith('/assets/'):
+            asset_leaf = path[8:]
+            if safe_member(asset_leaf):
+                target = (assets_dir / asset_leaf).resolve()
+                if target.is_file() and target.is_relative_to(assets_dir.resolve()) and not target.is_symlink():
+                    self.file(target)
+                    return
+
         if path == '/favicon.png':
             self.file(app_assets / 'logo.png', 'image/png')
             return
