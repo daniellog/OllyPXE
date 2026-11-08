@@ -205,10 +205,13 @@ class App(BaseHTTPRequestHandler):
         return 'OllyPXE'
 
     def log_message(self, format, *args):
-        sys.stderr.write("%s - - [%s] %s\n" %
+        range_header = self.headers.get('Range', '')
+        range_str = f" Range: {range_header}" if range_header else ""
+        sys.stderr.write("%s - - [%s] %s%s\n" %
                          (self.address_string(),
                           self.log_date_time_string(),
-                          format%args))
+                          format%args,
+                          range_str))
         sys.stderr.flush()
 
     @property
