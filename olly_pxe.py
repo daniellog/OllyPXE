@@ -21,6 +21,7 @@ from ollypxe.adapters import (
     build_debian_loop_hook,
     casper_cifs_hook_cpio,
     dracut_cifs_hook_cpio,
+    grub_config,
 )
 
 # --- Re-export detector symbols ---
