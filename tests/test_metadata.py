@@ -147,7 +147,7 @@ class DetectTests(unittest.TestCase):
 
     def test_cachyos_archiso_adapter(self):
         m = detect('cachyos')
-        self.assertEqual(m['adapter'], 'archiso')
+        self.assertEqual(m['adapter'], 'archiso-nbd')
         self.assertEqual(m['adapter_status'], 'supported-static')
         self.assertFalse(m['injection'])
         self.assertEqual(m['injection_state'], 'not-required')

@@ -427,7 +427,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     elif has_dracut_boot and ('liveos/squashfs.img' in paths or 'LiveOS/squashfs.img' in paths or _is_bazzite(header.get('volume') or '')):
         meta['adapter'] = 'dracut-cifs'
     elif has_archiso:
-        meta['adapter'] = 'archiso'
+        meta['adapter'] = 'archiso-nbd'
     elif has_debian_installer:
         meta['adapter'] = 'debian-installer'
     layout_adapter = meta['adapter']
@@ -441,15 +441,15 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     elif layout_adapter == 'dracut-cifs':
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Dracut live ISO loopback via guest CIFS share.')
         meta['evidence'].append('dracut live boot files + LiveOS/squashfs.img: dracut live CIFS loopback layout')
-    elif layout_adapter == 'archiso':
+    elif layout_adapter in ('archiso', 'archiso-nbd'):
         airootfs_path = next((p for p in paths if p.endswith(('/airootfs.sfs', '/airootfs.erofs'))), None)
         basedir = airootfs_path.split('/')[0] if airootfs_path and '/' in airootfs_path else 'arch'
         meta['archisobasedir'] = basedir
         args = archiso_args_fn(paths, read)
         if args:
             meta['boot_args'] = args
-        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Archiso native HTTP netboot via archiso_http_srv.')
-        meta['evidence'].append('archiso layout with airootfs and kernel: direct iPXE boot via archiso_http_srv')
+        meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Archiso zero-extraction boot via HTTP loopback and NBD.')
+        meta['evidence'].append('archiso layout with airootfs and kernel: direct boot via HTTP loopback + NBD')
     elif layout_adapter == 'debian-installer':
         meta.update(injection=False, injection_state='not-required', adapter_status='supported-static', capability_confidence='high', rationale='Debian debian-installer netinst with loop-mounted ISO.')
         meta['evidence'].append('install.amd/{vmlinuz,initrd.gz}: debian-installer netinst layout')
@@ -460,7 +460,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
     meta['boot_verification'] = 'Not hardware-verified by static inspection'
     if layout_adapter == 'clonezilla-live' and meta['adapter'] == 'clonezilla-live':
         meta['evidence'].append('syslinux/isolinux.cfg: KMS live/vmlinuz entry (default fallback); interactive Clonezilla args preserved, initrd path replaced for PXE')
-    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs', 'archiso', 'debian-installer') else 'generic-iso'
+    meta['candidate_adapter'] = layout_adapter if layout_adapter in ('windows', 'pbs-native', 'pve-native', 'clonezilla-live', 'linux-casper', 'dracut-cifs', 'archiso', 'archiso-nbd', 'debian-installer') else 'generic-iso'
 
     info = read('.disk/info') if '.disk/info' in paths else None
     treeinfo = read('.treeinfo') if '.treeinfo' in paths else None
@@ -606,7 +606,7 @@ def detect_meta(paths, header, read, scripts=None, notes=None, windows=None, fil
             meta['minimum_client_version'] = mb.group(1)
 
     if meta['os'] == 'unknown':
-        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows', 'archiso': 'Arch Linux', 'debian-installer': 'Debian'}.get(meta['adapter'])
+        layout_os = {'pbs-native': 'Proxmox Backup Server', 'linux-casper': 'Debian/Ubuntu (casper)', 'windows': 'Windows', 'archiso': 'Arch Linux', 'archiso-nbd': 'Arch Linux', 'debian-installer': 'Debian'}.get(meta['adapter'])
         if layout_os:
             meta['os'] = layout_os
             if meta['source'] == 'none': meta['source'] = 'layout'

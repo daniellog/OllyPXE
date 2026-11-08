@@ -26,10 +26,43 @@ def _get_host_port():
     return host, port
 
 
+def grub_config(profile):
+    """Generate dynamic GRUB configuration for zero-extraction HTTP loopback boot."""
+    host, port = _get_host_port()
+    filename = profile['filename']
+    slug = profile['slug']
+    kernel_path = profile.get('kernel_path', '/arch/boot/x86_64/vmlinuz-linux-cachyos')
+    initrd_path = profile.get('initrd_path', '/arch/boot/x86_64/initramfs-linux-cachyos.img')
+    nbd_name = profile.get('nbd_export', slug)
+    boot_args = profile.get('args', 'cow_spacesize=10G copytoram=n module_blacklist=pcspkr i915.modeset=1 amdgpu.modeset=1 nvme_load=yes')
+
+    return '\n'.join([
+        'set timeout=0',
+        'set default=0',
+        f'menuentry "OllyPXE {slug}" {{',
+        '    insmod http',
+        '    insmod loopback',
+        '    insmod iso9660',
+        f'    loopback loop (http,{host}:{port})/isos/{filename}',
+        f'    linux (loop){kernel_path} ip=dhcp archiso_nbd_srv={host} archiso_nbd_name={nbd_name} {boot_args}',
+        f'    initrd (loop){initrd_path}',
+        '}',
+        ''
+    ])
+
+
 def boot_script(profile):
     host, port = _get_host_port()
     base = f'http://{host}:{port}'
     slug = profile['slug']
+    if profile['kind'] == 'archiso-nbd':
+        return '\n'.join([
+            '#!ipxe',
+            f'chain {base}/assets/grubtest.efi || goto failed',
+            ':failed',
+            'shell',
+            ''
+        ])
     if profile['kind'] == 'generic-iso':
         return '\n'.join(['#!ipxe', f'sanboot {base}/isos/{quote(profile["filename"])} || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'linux-casper':

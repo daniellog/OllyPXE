@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import ollypxe.tasks as tasks
 import ollypxe.web as web
-from ollypxe.adapters import boot_script, casper_cifs_hook_cpio, dracut_cifs_hook_cpio
+from ollypxe.adapters import boot_script, casper_cifs_hook_cpio, dracut_cifs_hook_cpio, grub_config
 from ollypxe.db import (
     AUTH_FAIL_DEBOUNCE_SEC,
     AUTH_FAIL_LOG,
@@ -569,6 +569,16 @@ class App(BaseHTTPRequestHandler):
             if p:
                 record_boot(self.client_ip, p.get('name') or p.get('filename') or slug, stage='select', details=f"Profile: {p.get('kind','unknown')}")
             self.reply(200, boot_script(p)) if p else self.send_error(404)
+            return
+
+        if path.startswith('/grub/') and path.endswith('.cfg'):
+            slug = path[6:-4]
+            p = next((p for p in profiles() if p['slug'] == slug and p.get('enabled')), None)
+            if p:
+                record_boot(self.client_ip, p.get('name') or p.get('filename') or slug, stage='select', details="GRUB config")
+                self.reply(200, grub_config(p), 'text/plain; charset=utf-8')
+            else:
+                self.send_error(404)
             return
 
         if path == '/assets/wimboot':

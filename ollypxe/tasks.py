@@ -104,6 +104,7 @@ BOOT_METHOD = {
     'linux-casper': 'Downloads installation media over the network',
     'clonezilla-live': 'Downloads installation media over the network',
     'dracut-cifs': 'Mounts ISO via CIFS share and attaches loopback',
+    'archiso-nbd': 'Mounts raw ISO over HTTP loopback and NBD block export',
     'generic-iso': 'Boots the ISO directly over the network (HTTP, block device)',
 }
 
@@ -720,6 +721,9 @@ def deploy_iso(filename, inject_drivers=False):
                 extract_one(iso, paths[extra_path], target / extra_path)
         if 'arch/version' in paths:
             extract_one(iso, paths['arch/version'], target / 'arch/version')
+    elif kind == 'archiso-nbd':
+        task(filename, 'working', 'Configuring Archiso zero-extraction boot...', 75)
+        # archiso-nbd boots the raw ISO directly without file extraction
     elif kind == 'debian-installer':
         target = BOOT / slug
         task(filename, 'working', 'Extracting Debian kernel...', 30)
@@ -745,7 +749,7 @@ def deploy_iso(filename, inject_drivers=False):
         profile['args'] = meta['boot_args']
     if kind == 'dracut-cifs':
         profile['volume'] = meta.get('volume') or 'Bazzite-Live'
-    if kind == 'archiso':
+    if kind in ('archiso', 'archiso-nbd'):
         if has_lts:
             profile['has_lts'] = True
         if meta.get('archisobasedir'):
@@ -1033,6 +1037,7 @@ def support_label(kind):
         'pbs-native': 'Proxmox Backup Server (native)',
         'pbs-iscsi': 'Proxmox Backup Server (native)',
         'dracut-cifs': 'Dracut Live (CIFS loopback)',
+        'archiso-nbd': 'Archiso Live (HTTP loopback + NBD)',
         'generic-iso': 'Direct ISO boot (sanboot)',
     }.get(kind, 'unsupported' if kind == 'unsupported' else 'not detected')
 
