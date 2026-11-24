@@ -686,7 +686,7 @@ class CatalogTests(unittest.TestCase):
     def test_default_catalog_contains_expected_distros(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(pxe, 'ROOT', Path(directory)):
             cat = pxe.load_catalog()
-            self.assertGreaterEqual(len(cat), 12)
+            self.assertGreaterEqual(len(cat), 11)
             names = {item['name'] for item in cat}
             self.assertTrue(any('Debian' in n and 'Netinst' in n for n in names))
             self.assertTrue(any('Alpine' in n for n in names))

@@ -43,7 +43,7 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 ### 4. Windows SMB Permissions Guardrail
 - Extracted Windows media files are written with mode `0644`.
 - Samba maps Windows `GENERIC_EXECUTE` to the Linux execute bit (`x`). Without permission overrides, WinPE fails to execute `setup.exe` with `Access is denied.`
-- **Mandatory Configuration**: `smb-pxe.conf` must preserve `acl allow execute always = yes` under `[isos]`.
+- **Mandatory Configuration**: `config/smb-pxe.conf` must preserve `acl allow execute always = yes` under `[isos]`.
 - When modifying Samba configurations, reload or restart the service:
   ```bash
   docker restart olly-pxe-smb
@@ -76,21 +76,21 @@ HomeLAN provides dedicated Proxmox test VMs on `python.example.lan` (`192.0.2.23
 
 ### Automated Test Harness
 
-The automated test runner `/opt/OllyPXE/scripts/test_vm129_distros.py` isolates a single target profile in `/var/lib/olly-pxe/profiles.json` on `192.0.2.53`, starts the VM, polls screendumps from `qm monitor`, and validates successful boot via OCR:
+The automated test runner `/opt/OllyPXE/scripts/pxe_vm_boot.py` isolates a single target profile in `/var/lib/olly-pxe/profiles.json` on `192.0.2.53`, starts the VM, polls screendumps from `qm monitor`, and validates successful boot via OCR:
 
 ```bash
 # Test all verified distributions on every VM in DEFAULT_VMIDS (firmware read from `qm config`; 129 and 131 are UEFI, 132 is legacy BIOS); exits non-zero on any FAIL
-python3 /opt/OllyPXE/scripts/test_vm129_distros.py
+python3 /opt/OllyPXE/scripts/pxe_vm_boot.py
 
 # Only one firmware type, or one VM
-python3 /opt/OllyPXE/scripts/test_vm129_distros.py --firmware bios
-python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131
+python3 /opt/OllyPXE/scripts/pxe_vm_boot.py --firmware bios
+python3 /opt/OllyPXE/scripts/pxe_vm_boot.py --vmid 131
 
 # Test a single distribution profile
-python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131 --slug cachyos-desktop-linux-260809
+python3 /opt/OllyPXE/scripts/pxe_vm_boot.py --vmid 131 --slug cachyos-desktop-linux-260809
 
 # Dry-run validation (SSH, VM firmware, deployed profiles, TFTP undionly.kpxe/ipxe.efi, /healthz; touches no VM)
-python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131 --dry-run
+python3 /opt/OllyPXE/scripts/pxe_vm_boot.py --vmid 131 --dry-run
 ```
 
 A target passes only when OCR shows the installer **and** `/api/boots` shows `ipxe-menu`, `select` and a transfer for the run (export `OLLY_PXE_PASSWORD` for the milestone check; without it the result is OCR-only and marked `n/a`). Add new installer families to `TARGETS` and to `PROFILES` in `tests/test_boot_chain.py`.
@@ -164,7 +164,7 @@ The project enforces zero-external-pip dependencies at runtime, but uses standar
 
 - **SAST (Bandit)**: Scans for shell injection, unsafe deserialization, and insecure stdlib usage:
   ```bash
-  bandit -r olly_pxe.py ollypxe generate_menu_png.py -ll
+  bandit -r olly_pxe.py ollypxe scripts/generate_menu_png.py -ll
   ```
 - **Linter & Style (Ruff)**: Fast Python linting and syntax validation:
   ```bash

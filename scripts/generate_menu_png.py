@@ -14,7 +14,7 @@ try:
 except ImportError:
     sys.exit("Pillow is required to generate menu.png. Run with a venv that has Pillow installed.")
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 BANNER_PATH = ASSETS / "banner.png"
 OUTPUT_1080P = ASSETS / "menu.png"
@@ -35,12 +35,23 @@ BAD_COLOR = "#e06a5a"
 HOVER = "#1b2740"
 TAG_ACTIVE = "#0e3346"
 
-font_paths = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+FONT_DIRS = [
+    Path(os.environ["OLLYPXE_FONT_DIR"]) if os.environ.get("OLLYPXE_FONT_DIR") else None,
+    Path("/usr/share/fonts/truetype/dejavu"),  # Debian/Ubuntu: apt install fonts-dejavu-core
+    Path("/Library/Fonts"),
 ]
+FONT_FILES = ["DejaVuSans-Bold.ttf", "DejaVuSans.ttf", "DejaVuSansMono-Bold.ttf", "DejaVuSansMono.ttf"]
+
+
+def _find_fonts():
+    for directory in filter(None, FONT_DIRS):
+        paths = [str(directory / name) for name in FONT_FILES]
+        if all(Path(p).is_file() for p in paths):
+            return paths
+    sys.exit("DejaVu fonts not found. Install fonts-dejavu-core or set OLLYPXE_FONT_DIR to a directory containing " + ", ".join(FONT_FILES))
+
+
+font_paths = _find_fonts()
 
 
 def generate_1080p():
@@ -134,12 +145,10 @@ def generate_1080p():
     draw.text((tag_x + 25, tag_y + 4), "READY", font=f_btn_key, fill=OK_COLOR)
 
     stat_y = 856
-    draw.rounded_rectangle([20, stat_y, sidebar_w - 20, stat_y + 160], radius=6, fill=PANEL2, outline=LINE, width=1)
+    draw.rounded_rectangle([20, stat_y, sidebar_w - 20, stat_y + 104], radius=6, fill=PANEL2, outline=LINE, width=1)
 
     stats = [
-        ("Host", "192.0.2.53:16001"),
         ("Mode", "iPXE 1080p Framebuffer"),
-        ("Portal", "ollypxe.example.com"),
         ("Protocol", "HTTP & TFTP / SANBOOT"),
         ("Default", "Local HDD / SSD (30s)"),
     ]
@@ -153,7 +162,7 @@ def generate_1080p():
     draw.line([sidebar_w + 1, 64, w, 64], fill=LINE, width=1)
     draw.text((sidebar_w + 30, 18), "OllyPXE Boot Manager", font=f_head_title, fill=TEXT)
     draw.text((sidebar_w + 375, 24), "—   Automated OS & Utility Deployment Environment", font=f_head_sub, fill=MUTED)
-    draw.text((w - 350, 24), "HomeLAN Infrastructure  •  1080p", font=f_head_sub, fill=ACCENT)
+    draw.text((w - 260, 24), "Network Boot  •  1080p", font=f_head_sub, fill=ACCENT)
 
     draw.rectangle([sidebar_w + 1, h - 54, w, h], fill=PANEL2)
     draw.line([sidebar_w + 1, h - 54, w, h - 54], fill=LINE, width=1)
@@ -261,12 +270,10 @@ def generate_low():
     draw.text((tag_x + 16, tag_y + 2), "READY", font=f_btn_key, fill=OK_COLOR)
 
     stat_y = 612
-    draw.rounded_rectangle([16, stat_y, sidebar_w - 16, stat_y + 114], radius=5, fill=PANEL2, outline=LINE, width=1)
+    draw.rounded_rectangle([16, stat_y, sidebar_w - 16, stat_y + 64], radius=5, fill=PANEL2, outline=LINE, width=1)
 
     stats = [
-        ("Host", "192.0.2.53:16001"),
         ("Mode", "1024x768 Framebuffer"),
-        ("Portal", "ollypxe.example.com"),
         ("Default", "Local Disk (30s)"),
     ]
     sty = stat_y + 8
@@ -278,8 +285,8 @@ def generate_low():
     draw.rectangle([sidebar_w + 1, 0, w, 42], fill=PANEL2)
     draw.line([sidebar_w + 1, 42, w, 42], fill=LINE, width=1)
     draw.text((sidebar_w + 16, 12), "OllyPXE Boot Manager", font=f_head_title, fill=TEXT)
-    draw.text((sidebar_w + 205, 15), "— Automated Deployment", font=f_head_sub, fill=MUTED)
-    draw.text((w - 160, 15), "HomeLAN • 1024x768", font=f_head_sub, fill=ACCENT)
+    draw.text((sidebar_w + 225, 15), "— Automated Deployment", font=f_head_sub, fill=MUTED)
+    draw.text((w - 215, 15), "Network Boot • 1024x768", font=f_head_sub, fill=ACCENT)
 
     draw.rectangle([sidebar_w + 1, h - 34, w, h], fill=PANEL2)
     draw.line([sidebar_w + 1, h - 34, w, h - 34], fill=LINE, width=1)

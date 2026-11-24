@@ -70,11 +70,17 @@ class SecurityTests(unittest.TestCase):
         status, _, _ = self.request('/boot.ipxe')
         self.assertEqual(status, 200)
 
-    def test_favicon_is_served(self):
-        status, headers, body = self.request('/favicon.png')
-        self.assertEqual(status, 200)
-        self.assertEqual(dict(headers).get('Content-Type'), 'image/png')
-        self.assertTrue(body.startswith(b'\x89PNG'))
+    def test_browser_icons_are_served_small_and_linked_from_both_pages(self):
+        for path, mime, magic in (('/favicon.png', 'image/png', b'\x89PNG'), ('/apple-touch-icon.png', 'image/png', b'\x89PNG'), ('/favicon.ico', 'image/x-icon', b'\x00\x00\x01\x00')):
+            with self.subTest(path=path):
+                status, headers, body = self.request(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(dict(headers).get('Content-Type'), mime)
+                self.assertTrue(body.startswith(magic))
+                self.assertLess(len(body), 100 * 1024, 'icons must be small; they are fetched by every page load')
+        login = self.request('/')[2].decode()
+        for href in ('/favicon.ico', '/favicon.png', '/apple-touch-icon.png'):
+            self.assertIn(f'href={href}', login)
 
     # --- A03 Injection ---
 
@@ -321,7 +327,7 @@ class SecurityTests(unittest.TestCase):
             user = 'Basic ' + base64.b64encode(b'read-only:read-only-password').decode()
             status, _, body = self.request('/api/catalog', headers={'Authorization': user})
             self.assertEqual(status, 200)
-            self.assertTrue(len(json.loads(body)) >= 12)
+            self.assertTrue(len(json.loads(body)) >= 11)
             conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
             conn.request('POST', '/api/catalog/refresh', '{}', {'Content-Type': 'application/json', 'Authorization': user})
             resp = conn.getresponse(); self.assertEqual(resp.status, 403); resp.read(); conn.close()

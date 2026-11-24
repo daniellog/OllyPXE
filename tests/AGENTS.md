@@ -15,9 +15,9 @@ Read this before changing code under `ollypxe/`, `olly_pxe.py`, the Docker/Samba
 | You changed | You must add or update |
 | :--- | :--- |
 | `adapters.py`, `menu.py`, `/boot*`, `/grub*`, `/bootfiles`, `/live`, `/windows`, `/assets` routes | `test_boot_chain.py` assertions for **both** `pcbios` and `efi` |
-| A new boot adapter / profile kind | fixture profile + files in `PROFILES`/`BOOT_FILES`, kernel-argument assertions, and a hardware target in `scripts/test_vm129_distros.py` (`test_vm_harness.py` enforces parity) |
+| A new boot adapter / profile kind | fixture profile + files in `PROFILES`/`BOOT_FILES`, kernel-argument assertions, and a hardware target in `scripts/pxe_vm_boot.py` (`test_vm_harness.py` enforces parity) |
 | Anything firmware-specific (`${platform}`, `console`, `grub.efi`, `sanboot --drive`) | a case in `test_boot_chain.py` for the platform it applies to and one proving the other platform is handled (message and return to menu, never an iPXE shell) |
-| `smb-pxe.conf`, `dnsmasq-pxe.conf`, `docker-compose.yml`, `Dockerfile`, `build-ipxe.sh`, `embed.ipxe` | `InfrastructureContractTests` in `test_boot_chain.py` |
+| `config/*.conf`, `docker-compose.yml`, `Dockerfile`, `ipxe/build-ipxe.sh`, `ipxe/embed.ipxe` | `InfrastructureContractTests` in `test_boot_chain.py` |
 | Auth, sessions, rate limits, CSRF, headers, uploads, fetch/SSRF | `test_security.py` |
 | ISO detection, deploy workers, catalog, drivers | `test_metadata.py` / `test_pbs_boot.py` |
 | `web/static/app.js` or templates | `test_navigation.js`; no inline `on*=` handlers (the CSP forbids them); every `data-args` must be a JSON array |
@@ -33,7 +33,7 @@ Read this before changing code under `ollypxe/`, `olly_pxe.py`, the Docker/Samba
 
 - They are opt-in (`OLLY_PXE_VM_TESTS=1`) and need SSH to the Proxmox and PXE hosts. **Do not run them unless the user asks** or you have confirmed you are on `infra.example.lan`: they reboot VMs and temporarily rewrite `/var/lib/olly-pxe/profiles.json` on production `192.0.2.53`.
 - Run them only on `infra.example.lan` (`192.0.2.26`) in `/opt/OllyPXE` (branch `dev`): it holds the shared fleet SSH key. The fleet key is restricted to `192.0.2.0/23`, so a workstation cannot reach `python.example.lan` or `192.0.2.53`. Never generate, copy or hand-place SSH keys, never `scp`/`rsync` the repo to infra (push to `dev`, then `git pull` on infra), and never print key material. See *Access* in `README.md`.
-- Start with `python3 scripts/test_vm129_distros.py --dry-run`. It changes nothing.
+- Start with `python3 scripts/pxe_vm_boot.py --dry-run`. It changes nothing.
 - VM 129 and 131 are UEFI, VM 132 (`pxe-test-bios`) is legacy BIOS. Do not create or reconfigure VMs yourself: VM changes on `python.example.lan` need the user's approval (129 is a reserved VMID).
 - Never run two VM test sessions at once, and never while someone else is PXE booting from `192.0.2.53`.
 - Never print, log or commit `OLLY_PXE_PASSWORD`; get it with `eval "$(bin/vault-env.sh)"`.

@@ -4,16 +4,19 @@
 #
 # Produces build/undionly.kpxe (legacy BIOS), build/ipxe.efi (x86-64 UEFI),
 # and build/snponly.efi (UEFI Simple Network Protocol only),
-# each with `embed.ipxe` embedded so clients chain http://HOST:PORT/boot.ipxe.
+# each with an embedded script so clients chain the OllyPXE menu. By default that is
+# ipxe/embed.ipxe: http://${next-server}:16001/boot.ipxe, i.e. the DHCP next-server
+# (option 66) on the default port. Set OLLY_PXE_BOOT_URL to bake in a different URL,
+# e.g. OLLY_PXE_BOOT_URL=http://pxe.example.net:16001/boot.ipxe
 #
 # CONSOLE_FRAMEBUFFER is re-enabled for BIOS (it is #undef'd by default in
 # iPXE's config/console.h) so `console --picture .../assets/menu.png` can draw
 # the boot-menu background and logo. PNG support is on by default.
 #
 # Requirements: git, make, gcc, binutils, perl, liblzma-dev.
-# Deploy:       scp build/{undionly.kpxe,ipxe.efi,snponly.efi} root@192.0.2.53:/var/lib/olly-pxe/tftp/
+# Install:      copy build/{undionly.kpxe,ipxe.efi,snponly.efi} into <data dir>/tftp/ on the Docker host
 #
-# Run: ./build-ipxe.sh
+# Run: ./ipxe/build-ipxe.sh   (output goes to build/, or $OLLY_PXE_BUILD_DIR)
 # ==============================================================================
 set -euo pipefail
 
@@ -22,9 +25,18 @@ IPXE_REPO="${IPXE_REPO:-https://github.com/ipxe/ipxe.git}"
 IPXE_COMMIT="${IPXE_COMMIT:-65450656e502c2456b9b32b9dff09152f2a754b8}"
 IPXE_CACHE_DIR="${IPXE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/olly-pxe/ipxe.git}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+EMBED_FILE="$SCRIPT_DIR/embed.ipxe"
+BUILD_DIR="${OLLY_PXE_BUILD_DIR:-$REPO_ROOT/build}"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+
+if [ -n "${OLLY_PXE_BOOT_URL:-}" ]; then
+    EMBED_FILE="$tmp/embed.ipxe"
+    printf '#!ipxe\ndhcp || shell\nchain %s || shell\n' "$OLLY_PXE_BOOT_URL" > "$EMBED_FILE"
+    echo "[+] embedding boot URL $OLLY_PXE_BOOT_URL"
+fi
 
 if [ -n "$IPXE_CACHE_DIR" ]; then
     if [ ! -d "$IPXE_CACHE_DIR" ]; then
@@ -62,17 +74,17 @@ cat << 'EOF' > config/local/usb.h
 EOF
 
 echo "[+] building undionly.kpxe (BIOS)"
-make -j"$(nproc)" bin-x86_64-pcbios/undionly.kpxe EMBED="$SCRIPT_DIR/embed.ipxe"
+make -j"$(nproc)" bin-x86_64-pcbios/undionly.kpxe EMBED="$EMBED_FILE"
 
 echo "[+] building ipxe.efi (x86-64 UEFI)"
-make -j"$(nproc)" bin-x86_64-efi/ipxe.efi EMBED="$SCRIPT_DIR/embed.ipxe"
+make -j"$(nproc)" bin-x86_64-efi/ipxe.efi EMBED="$EMBED_FILE"
 
 echo "[+] building snponly.efi (x86-64 UEFI SNP)"
-make -j"$(nproc)" bin-x86_64-efi/snponly.efi EMBED="$SCRIPT_DIR/embed.ipxe"
+make -j"$(nproc)" bin-x86_64-efi/snponly.efi EMBED="$EMBED_FILE"
 
-mkdir -p "$SCRIPT_DIR/build"
-cp bin-x86_64-pcbios/undionly.kpxe "$SCRIPT_DIR/build/undionly.kpxe"
-cp bin-x86_64-efi/ipxe.efi "$SCRIPT_DIR/build/ipxe.efi"
-cp bin-x86_64-efi/snponly.efi "$SCRIPT_DIR/build/snponly.efi"
+mkdir -p "$BUILD_DIR"
+cp bin-x86_64-pcbios/undionly.kpxe "$BUILD_DIR/undionly.kpxe"
+cp bin-x86_64-efi/ipxe.efi "$BUILD_DIR/ipxe.efi"
+cp bin-x86_64-efi/snponly.efi "$BUILD_DIR/snponly.efi"
 
-echo "[+] wrote build/undionly.kpxe, build/ipxe.efi, and build/snponly.efi"
+echo "[+] wrote undionly.kpxe, ipxe.efi and snponly.efi to $BUILD_DIR"

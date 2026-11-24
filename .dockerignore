@@ -13,5 +13,6 @@ build
 data
 tests
 scripts
+ipxe
 README.md
 AGENTS.md

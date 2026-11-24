@@ -5,7 +5,8 @@ import os
 import threading
 from http.server import ThreadingHTTPServer
 
-from ollypxe.config import PORT
+from ollypxe.config import HOST, HOST_CONFIGURED, PORT
+from ollypxe.db import PASSWORD
 from ollypxe.detector import SCAN_VERSION
 from ollypxe.server import App, start_netconsole
 from ollypxe.tasks import ISOS, ROOT, iso_names, kick_scan, metadata, refresh_catalog_loop
@@ -14,6 +15,10 @@ from ollypxe.tasks import ISOS, ROOT, iso_names, kick_scan, metadata, refresh_ca
 def main():
     level = os.getenv('OLLY_PXE_LOG_LEVEL', 'INFO').upper()
     logging.basicConfig(level=getattr(logging, level, logging.INFO), format='%(levelname)s %(message)s')
+    if not HOST_CONFIGURED:
+        logging.getLogger('olly-pxe').warning('OLLY_PXE_HOST is not set; generated boot scripts will point clients at %s', HOST)
+    if PASSWORD in ('', 'change-me-on-the-host'):
+        logging.getLogger('olly-pxe').warning('OLLY_PXE_PASSWORD is unset or still the example value; set a real bootstrap password')
     ROOT.mkdir(parents=True, exist_ok=True)
     ISOS.mkdir(parents=True, exist_ok=True)
     for name in iso_names():

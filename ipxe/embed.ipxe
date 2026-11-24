@@ -1,0 +1,3 @@
+#!ipxe
+dhcp || shell
+chain http://${next-server}:16001/boot.ipxe || shell

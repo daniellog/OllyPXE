@@ -7,7 +7,7 @@ Four layers, from fast and hermetic to slow and real. Run the first three on eve
 | Unit and API | `test_metadata.py`, `test_security.py`, `test_pbs_boot.py`, `test_navigation.js` | Python 3.13 with `hashlib.scrypt`, `node`, and on Linux `7z`/`prlimit` | ~30 s |
 | PXE chain (BIOS and UEFI, simulated) | `test_boot_chain.py`, `ipxe_sim.py` | nothing extra | ~2 s |
 | Hardware harness logic | `test_vm_harness.py` | nothing extra | <1 s |
-| **Hardware boot (real VMs)** | `test_vm_boot.py` (driven by `scripts/test_vm129_distros.py`) | Proxmox VMs, SSH, `tesseract` | 15-40 min |
+| **Hardware boot (real VMs)** | `test_vm_boot.py` (driven by `scripts/pxe_vm_boot.py`) | Proxmox VMs, SSH, `tesseract` | 15-40 min |
 
 ```bash
 # Everything except the real-VM tests (they skip themselves)
@@ -18,7 +18,7 @@ python3 -m unittest tests.test_boot_chain
 python3 -m unittest tests.test_boot_chain.InstallerBootChainTests.test_windows_pe_boots_with_wimboot_and_maps_the_install_share
 
 # Lint and security scan, as CI runs them
-ruff check . && bandit -r olly_pxe.py ollypxe generate_menu_png.py -ll
+ruff check . && bandit -r olly_pxe.py ollypxe scripts/generate_menu_png.py -ll
 ```
 
 macOS caveat: the system Python lacks `hashlib.scrypt`, so use a Homebrew/python.org Python. `test_output_and_time_limits` needs `prlimit` and only passes on Linux. CI (`.github/workflows/ci.yml`) runs on Linux and has neither problem.
@@ -56,7 +56,7 @@ Profiles and VMs are restored in class cleanup even when a test fails or is inte
 Check all of that without booting anything:
 
 ```bash
-python3 scripts/test_vm129_distros.py --dry-run
+python3 scripts/pxe_vm_boot.py --dry-run
 ```
 
 ### Access and where to run them
@@ -73,7 +73,7 @@ Access follows the example-infra fleet rules (`example-infra/AGENTS.md` -> *Flee
 ```bash
 ssh root@192.0.2.26                       # from a workstation allowed to reach infra
 cd /opt/OllyPXE && git pull
-python3 scripts/test_vm129_distros.py --dry-run
+python3 scripts/pxe_vm_boot.py --dry-run
 ```
 
 ### Running
@@ -87,7 +87,7 @@ OLLY_PXE_VM_IDS=131 python3 -m unittest tests.test_vm_boot -v   # one VM
 OLLY_PXE_VM_SLUGS=ubuntu-24-04-4-desktop-amd64,debian-13-7-0-amd64-netinst python3 -m unittest tests.test_vm_boot -v
 python3 -m unittest tests.test_vm_boot -k first_stage -v        # firmware first stage only (up to 90 s per VM)
 
-python3 scripts/test_vm129_distros.py                           # same checks with a summary table, exits 1 on failure
+python3 scripts/pxe_vm_boot.py                           # same checks with a summary table, exits 1 on failure
 ```
 
 | Variable | Default | Purpose |
@@ -108,7 +108,7 @@ The failure message includes the last OCR text and which server milestone was mi
 
 ## Writing tests
 
-- **New boot adapter or profile kind:** add a fixture profile and its files to `PROFILES`/`BOOT_FILES` in `test_boot_chain.py`, add assertions for its kernel arguments, and add a hardware target to `TARGETS` in `scripts/test_vm129_distros.py`. `test_vm_harness.py` checks the two stay in step.
+- **New boot adapter or profile kind:** add a fixture profile and its files to `PROFILES`/`BOOT_FILES` in `test_boot_chain.py`, add assertions for its kernel arguments, and add a hardware target to `TARGETS` in `scripts/pxe_vm_boot.py`. `test_vm_harness.py` checks the two stay in step.
 - **New iPXE command in generated scripts:** implement `cmd_<name>` in `ipxe_sim.py` with the same semantics as iPXE.
 - **Anything else:** extend the closest existing file. Prefer asserting behaviour (what a client would fetch, what an API returns) over asserting exact script text.
 

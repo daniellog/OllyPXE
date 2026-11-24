@@ -59,7 +59,6 @@ DEFAULT_CATALOG = [
     {'name': 'Clonezilla Live', 'category': 'utility', 'desc': 'Disk imaging and bare-metal backup / restoration environment.', 'filename': 'clonezilla-live-3.3.3-37-amd64.iso', 'url': 'https://downloads.sourceforge.net/project/clonezilla/clonezilla_live_stable/3.3.3-37/clonezilla-live-3.3.3-37-amd64.iso'},
     {'name': 'GParted Live', 'category': 'utility', 'desc': 'Partition editor and disk management rescue toolkit.', 'filename': 'gparted-live-1.8.1-6-amd64.iso', 'url': 'https://downloads.sourceforge.net/project/gparted/gparted-live-stable/1.8.1-6/gparted-live-1.8.1-6-amd64.iso'},
     {'name': 'DBAN (Darik\'s Boot and Nuke)', 'category': 'utility', 'desc': 'Hard drive disk wiping and sanitisation utility.', 'filename': 'dban-2.3.0_i586.iso', 'url': 'https://downloads.sourceforge.net/project/dban/dban/dban-2.3.0/dban-2.3.0_i586.iso'},
-    {'name': 'Hiren\'s BootCD PE', 'category': 'utility', 'desc': 'Windows 11 PE rescue and diagnosis disc loaded with diagnostic tools.', 'filename': 'HBCD_PE_x64.iso', 'url': 'https://www.hirensbootcd.org/files/HBCD_PE_x64.iso'}
 ]
 
 DEFAULT_DRIVER_CATALOG = [

@@ -14,7 +14,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY olly_pxe.py dnsmasq-pxe.conf smb-pxe.conf ./
+COPY olly_pxe.py ./
+COPY config/ /app/config/
 COPY ollypxe/ /app/ollypxe/
 COPY assets/ /app/assets/
 

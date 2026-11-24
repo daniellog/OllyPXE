@@ -34,7 +34,7 @@ services:
       OLLY_PXE_ROOT: /var/lib/olly-pxe
       OLLY_PXE_ISO_DIR: /mnt/isos
       OLLY_PXE_DOCKER_LOG_DIR: /docker-logs
-      OLLY_PXE_TRUSTED_PROXIES: "${OLLY_PXE_TRUSTED_PROXIES:-192.0.2.3}"
+      OLLY_PXE_TRUSTED_PROXIES: "${OLLY_PXE_TRUSTED_PROXIES:-}"
     ports:
       - "${OLLY_PXE_PORT:-16001}:16001"
       - "${OLLY_PXE_NETCONSOLE_PORT:-6666}:6666/udp"
@@ -63,13 +63,12 @@ services:
     image: olly-pxe:latest
     container_name: olly-pxe-tftp
     restart: unless-stopped
-    # Host networking so dnsmasq binds the LXC's own eth0 / UDP 69, exactly as
-    # the old systemd unit did. OPNsense stays the only DHCP server; this is
-    # TFTP only (port=0 in dnsmasq-pxe.conf).
+    # Host networking so dnsmasq binds the host's own interface on UDP 69. Your
+    # existing DHCP server stays the only DHCP server; this is TFTP only (port=0 in config/dnsmasq-pxe.conf).
     network_mode: host
     security_opt:
       - no-new-privileges:true
-    command: ["dnsmasq", "--keep-in-foreground", "--log-facility=-", "--conf-file=/app/dnsmasq-pxe.conf"]
+    command: ["dnsmasq", "--keep-in-foreground", "--log-facility=-", "--conf-file=/app/config/dnsmasq-pxe.conf"]
     volumes:
       - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
     depends_on: [pxe]
@@ -84,7 +83,7 @@ services:
       - sh
       - -c
       - mkdir -p /run/samba /var/log/samba /var/lib/samba/private /var/cache/samba &&
-        exec smbd --foreground --no-process-group --configfile=/app/smb-pxe.conf
+        exec smbd --foreground --no-process-group --configfile=/app/config/smb-pxe.conf
     ports:
       - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:139:139"
       - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:445:445"

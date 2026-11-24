@@ -4,26 +4,11 @@
 
 # OllyPXE
 
-OllyPXE is a high-performance, self-hosted network boot manager and web management portal. It combines the drop-and-boot simplicity of tools like iVentoy with standard, open-source netboot protocols—operating without proprietary virtual-drive drivers, kernel patches, or binary blobs.
+OllyPXE is a self-hosted network boot manager and web management portal. Drop ISO images into a directory and boot them over the network on both UEFI and legacy BIOS machines, using standard open-source netboot components (iPXE, dnsmasq, Samba) and each distribution's own netboot hooks, with no proprietary drivers or kernel patches.
 
 Drop raw ISOs into your storage directory (`/mnt/isos`), and OllyPXE automatically inspects OS metadata, assigns the optimal boot adapter (Casper CIFS, Dracut CIFS, Archiso HTTP, Debian loop-mount hook, or Windows wimboot), generates graphical 1080p iPXE menus, and boots clients across HTTP, TFTP, and SMB.
 
 The application engine is implemented entirely in the Python standard library—zero third-party `pip` dependencies—packaged as a lightweight, multi-service Docker stack.
-
----
-
-## OllyPXE vs. iVentoy
-
-| Feature | OllyPXE | iVentoy |
-| :--- | :--- | :--- |
-| **User Experience** | Drop ISOs in directory -> Auto-detected in web UI | Drop ISOs in directory -> Auto-detected in web UI |
-| **Backend & Licensing** | 100% Open source (Python stdlib, iPXE, Samba, dnsmasq) | Closed-source proprietary backend blob |
-| **Boot Mechanism** | Native distro netboot hooks (`casper-cifs`, `dracut-cifs`, `archiso` HTTP, `debian-installer` loop hook) | Proprietary UEFI/BIOS virtual block device driver interception |
-| **Kernel Compatibility** | Upstream native; immune to UEFI Secure Boot / kernel lockdown driver blocks | Can break on new kernels or hypervisors when hook drivers fail |
-| **RAM Footprint on Client** | Near-zero overhead; streams rootfs or CIFS loopback mounts directly | Depends on driver buffer; sometimes forces full ISO into RAM |
-| **Windows Deployment** | `wimboot` + automated VirtIO injection (`netkvm`, `viostor`, `vioscsi`) + SMB auto-mount | Generic ISO virtualization driver |
-| **Early Telemetry** | Integrated Netconsole listener (UDP 6666) captures early kernel `printk` | Basic web boot status |
-| **Customization** | Native iPXE scripts, full control over kernel cmdline per distro | Configuration limited to iVentoy UI options |
 
 ---
 
@@ -78,7 +63,7 @@ The application engine is implemented entirely in the Python standard library—
 - **Production-Grade Security**: `scrypt` password hashing, sliding-window login rate limiting (HTTP 429), reverse-proxy `X-Forwarded-For` verification, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
 - **Remote Netconsole Telemetry**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
-- **Automated Boot Test Suite**: Built-in test automation script (`scripts/test_vm129_distros.py`) for validating PXE boot on Proxmox hypervisors using QEMU screendumps and Tesseract OCR.
+- **Automated Boot Test Suite**: Built-in test automation script (`scripts/pxe_vm_boot.py`) for validating PXE boot on Proxmox hypervisors using QEMU screendumps and Tesseract OCR.
 
 ---
 
@@ -107,20 +92,8 @@ State is retained on the Docker host across container updates and rebuilds.
 
 ```
 /opt/OllyPXE/
-├── assets/                  # High-res logos, menu backgrounds, favicons
-│   ├── banner.png           # Banner header asset
-│   ├── logo.png             # OllyPXE application logo
-│   ├── menu.png             # 1080p iPXE framebuffer background
-│   └── menu-low.png         # 1024x768 iPXE background
-├── build/                   # Compiled iPXE bootloader binaries
-│   ├── ipxe.efi             # x86_64 UEFI bootloader
-│   └── undionly.kpxe        # Legacy BIOS bootloader
-├── build-ipxe.sh            # Script to build iPXE binaries with embedded chain script
-├── docker-compose.yml       # pxe, tftp, and smb multi-container composition
-├── dnsmasq-pxe.conf         # TFTP-only dnsmasq configuration
-├── smb-pxe.conf             # Windows WinPE guest Samba configuration
 ├── olly_pxe.py              # Entry point (HTTP server, netconsole listener, catalog refresh)
-├── ollypxe/                 # Modular application package
+├── ollypxe/                 # Application package (standard library only)
 │   ├── adapters.py          # iPXE/GRUB script templates, WinPE startup script, loopback initrd hooks
 │   ├── config.py            # Advertised host/port shared by all modules
 │   ├── db.py                # SQLite schema, user auth, sessions, boot logging
@@ -130,10 +103,29 @@ State is retained on the Docker host across container updates and rebuilds.
 │   ├── tasks.py             # Background task runner, deploy workers, catalog management
 │   ├── util.py              # Safe filesystem helpers, subprocess runners
 │   └── web/                 # Frontend: templates, static JS/CSS (served from /ui/app.js), dashboard renderer
-├── scripts/                 # Operational and testing scripts
-│   └── test_vm129_distros.py # Automated Proxmox VM network boot OCR test runner
-└── tests/                   # Regression suite (pxe_compat.py is the test-only flat namespace over ollypxe)
+├── assets/                  # Served at runtime: logo, banner, favicon/touch icon, iPXE menu backgrounds, grub.efi (+ SHA256SUMS)
+├── config/                  # Daemon configuration baked into the image
+│   ├── dnsmasq-pxe.conf     # TFTP-only dnsmasq configuration
+│   └── smb-pxe.conf         # Windows WinPE guest Samba configuration
+├── ipxe/                    # First-stage bootloader build (not part of the image)
+│   ├── build-ipxe.sh        # Builds undionly.kpxe / ipxe.efi / snponly.efi into build/
+│   ├── embed.ipxe           # Script embedded in the binaries: dhcp, then chain /boot.ipxe
+│   └── patches/             # iPXE source patches applied by the build
+├── build/                   # (generated, gitignored) compiled iPXE binaries
+├── scripts/                 # Developer and operator tools (not part of the image)
+│   ├── generate_menu_png.py # Regenerates assets/menu*.png (needs Pillow)
+│   ├── generate_favicon.py  # Regenerates the favicon/touch icon from assets/logo.png (needs Pillow)
+│   └── pxe_vm_boot.py       # Hardware boot verification on Proxmox VMs (BIOS and UEFI)
+├── tests/                   # Test suite; see tests/README.md (pxe_compat.py is the test-only namespace over ollypxe)
+├── .github/workflows/       # CI
+├── Dockerfile               # One image for the pxe, tftp and smb services
+├── docker-compose.yml       # pxe, tftp, and smb multi-container composition
+├── .env.example             # Host configuration template (copy to .env)
+├── pyproject.toml           # Ruff configuration
+├── README.md
+└── AGENTS.md                # Instructions for automation agents (tests/AGENTS.md covers tests)
 ```
+
 
 ### Host Mounts
 
@@ -193,7 +185,7 @@ Persistent iPXE boot console configuration managed via Web UI (`#settings`) or `
 Compile `ipxe.efi` and `undionly.kpxe` with the chain-load script embedded:
 
 ```bash
-./build-ipxe.sh
+./ipxe/build-ipxe.sh
 ```
 
 ### 2. Configure Environment
@@ -365,18 +357,18 @@ This proves the served chain is complete for both firmware types; it cannot prov
 
 ### Automated Hypervisor Boot Testing
 
-`scripts/test_vm129_distros.py` boots each installer on Proxmox VMs of **both firmware types** (the firmware is read from each VM's `qm config`; VM 129 and 131 are OVMF/UEFI and VM 132 is SeaBIOS/legacy BIOS; see [tests/README.md](tests/README.md#access-and-where-to-run-them)). A target passes only when the screen (Tesseract OCR) shows the installer **and** the server's `/api/boots` shows the client pulled the chain. The run exits non-zero if any target fails.
+`scripts/pxe_vm_boot.py` boots each installer on Proxmox VMs of **both firmware types** (the firmware is read from each VM's `qm config`; VM 129 and 131 are OVMF/UEFI and VM 132 is SeaBIOS/legacy BIOS; see [tests/README.md](tests/README.md#access-and-where-to-run-them)). A target passes only when the screen (Tesseract OCR) shows the installer **and** the server's `/api/boots` shows the client pulled the chain. The run exits non-zero if any target fails.
 
 ```bash
 # Check SSH, VMs, deployed profiles, TFTP first-stage binaries and /healthz without booting anything
-python3 scripts/test_vm129_distros.py --dry-run
+python3 scripts/pxe_vm_boot.py --dry-run
 
 # Test every installer on both VMs (set OLLY_PXE_PASSWORD to enable the server-side milestone check)
-python3 scripts/test_vm129_distros.py
+python3 scripts/pxe_vm_boot.py
 
 # One firmware / one VM / one profile
-python3 scripts/test_vm129_distros.py --firmware bios
-python3 scripts/test_vm129_distros.py --vmid 131 --slug cachyos-desktop-linux-260809
+python3 scripts/pxe_vm_boot.py --firmware bios
+python3 scripts/pxe_vm_boot.py --vmid 131 --slug cachyos-desktop-linux-260809
 ```
 
 UEFI-only entries (the CachyOS archiso loopback chains `grub.efi`) are reported as `SKIP` on BIOS.
@@ -394,7 +386,7 @@ OllyPXE maintains a strict zero-dependency standard library design for its runti
 
 | Tool | Focus | Command |
 | :--- | :--- | :--- |
-| **Bandit** | Static Application Security Testing (SAST) | `bandit -r olly_pxe.py ollypxe generate_menu_png.py -ll` |
+| **Bandit** | Static Application Security Testing (SAST) | `bandit -r olly_pxe.py ollypxe scripts/generate_menu_png.py -ll` |
 | **Ruff** | Python linting and code quality | `ruff check .` |
 | **Gitleaks** | Secret and credential leak detection | `gitleaks detect --no-git` |
 | **Hadolint / Trivy** | Container definition & vulnerability scanning | `hadolint Dockerfile` |

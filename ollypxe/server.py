@@ -84,7 +84,15 @@ LOG = logging.getLogger('olly-pxe')
 DOCKER_LOG_DIR = Path(os.getenv('OLLY_PXE_DOCKER_LOG_DIR', '/docker-logs'))
 TRUSTED_PROXIES = {p.strip() for p in os.environ.get('OLLY_PXE_TRUSTED_PROXIES', '').split(',') if p.strip()}
 APP_ASSETS = Path(__file__).resolve().parent.parent / 'assets'
-STATIC_IMAGES = {'/assets/logo.png': 'logo.png', '/assets/banner.png': 'banner.png', '/assets/menu.png': 'menu.png', '/assets/menu-low.png': 'menu-low.png', '/favicon.png': 'logo.png'}
+STATIC_IMAGES = {
+    '/assets/logo.png': ('logo.png', 'image/png'),
+    '/assets/banner.png': ('banner.png', 'image/png'),
+    '/assets/menu.png': ('menu.png', 'image/png'),
+    '/assets/menu-low.png': ('menu-low.png', 'image/png'),
+    '/favicon.ico': ('favicon.ico', 'image/x-icon'),
+    '/favicon.png': ('favicon.png', 'image/png'),
+    '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
+}
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; "
     "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -494,7 +502,8 @@ class App(BaseHTTPRequestHandler):
         self.reply(200, casper_cifs_hook_cpio(), 'application/x-cpio')
 
     def get_static_image(self):
-        self.file(APP_ASSETS / STATIC_IMAGES[unquote(urlsplit(self.path).path)], 'image/png')
+        name, mime = STATIC_IMAGES[unquote(urlsplit(self.path).path)]
+        self.file(APP_ASSETS / name, mime)
 
     def get_app_js(self):
         self.reply(200, web.get_app_js(), 'application/javascript; charset=utf-8')

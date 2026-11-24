@@ -13,7 +13,7 @@ def profile_category(profile):
     fn = (profile.get('filename') or '').lower()
     title = (profile.get('title') or '').lower()
     combined = f'{slug} {fn} {title}'
-    for word in ('clonezilla', 'gparted', 'dban', 'hiren', 'rescue', 'memtest', 'bootcd', 'utility', 'wipe'):
+    for word in ('clonezilla', 'gparted', 'dban', 'rescue', 'memtest', 'bootcd', 'utility', 'wipe'):
         if word in combined:
             return 'utility'
     return 'os'

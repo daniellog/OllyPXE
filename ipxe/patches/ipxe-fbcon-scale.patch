@@ -1,3 +1,6 @@
+# Patch to iPXE (https://github.com/ipxe/ipxe), src/core/fbcon.c: scales the framebuffer console font.
+# This patch is a derivative of iPXE and is therefore licensed like iPXE: GPL-2.0-or-later with the
+# UBDL linking exception (see https://ipxe.org/licensing). It is not covered by OllyPXE's own license.
 diff --git a/src/core/fbcon.c b/src/core/fbcon.c
 index e07605470..97605cf0d 100644
 --- a/src/core/fbcon.c

@@ -1,3 +1,0 @@
-#!ipxe
-dhcp || shell
-chain http://192.0.2.53:16001/boot.ipxe || shell

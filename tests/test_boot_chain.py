@@ -7,7 +7,7 @@ initrd, hook, ISO and installer file it names. A boot only passes when nothing 4
 reached a hand-off with the arguments the installer needs.
 
 These tests prove the served chain is complete and consistent per firmware. Whether a given installer
-then actually reaches its UI is verified on hardware by scripts/test_vm129_distros.py.
+then actually reaches its UI is verified on hardware by scripts/pxe_vm_boot.py.
 """
 import re
 import sys
@@ -311,7 +311,7 @@ class InfrastructureContractTests(unittest.TestCase):
     @staticmethod
     def samba_shares():
         shares, section = {}, None
-        for raw in (REPO_ROOT / 'smb-pxe.conf').read_text().splitlines():
+        for raw in (REPO_ROOT / 'config' / 'smb-pxe.conf').read_text().splitlines():
             line = raw.strip()
             if not line or line.startswith(('#', ';')):
                 continue
@@ -343,29 +343,53 @@ class InfrastructureContractTests(unittest.TestCase):
         dockerfile = (REPO_ROOT / 'Dockerfile').read_text()
         root = re.search(r'OLLY_PXE_ROOT=(\S+)', dockerfile).group(1)
         self.assertEqual(self.samba_shares()['isos']['path'], f'{root}/windows')
-        self.assertIn(f'tftp-root={root}/tftp', (REPO_ROOT / 'dnsmasq-pxe.conf').read_text())
+        self.assertIn(f'tftp-root={root}/tftp', (REPO_ROOT / 'config' / 'dnsmasq-pxe.conf').read_text())
         self.assertEqual(self.samba_shares()['raw-isos']['path'], re.search(r'OLLY_PXE_ISO_DIR=(\S+)', dockerfile).group(1))
 
+    def test_every_path_the_image_and_compose_file_rely_on_exists_in_the_repo(self):
+        """Dockerfile COPY sources must exist, and every /app/... path compose runs must be one the image provides."""
+        provided = []  # (image path, repo path)
+        for line in (REPO_ROOT / 'Dockerfile').read_text().splitlines():
+            parts = line.split()
+            if not parts or parts[0] != 'COPY':
+                continue
+            *sources, destination = parts[1:]
+            base = destination if destination.startswith('/') else '/app/' + destination.removeprefix('./')
+            for source in sources:
+                self.assertTrue((REPO_ROOT / source).exists(), f'Dockerfile copies missing {source}')
+                is_dir = (REPO_ROOT / source).is_dir()
+                target = base.rstrip('/') if is_dir else (base.rstrip('/') + '/' + Path(source).name if base.endswith('/') or base == '/app' else base)
+                provided.append((target, REPO_ROOT / source))
+        compose = (REPO_ROOT / 'docker-compose.yml').read_text()
+        container_paths = re.findall(r'=(/app/[\w./-]+)', compose)
+        self.assertTrue(container_paths)
+        for container_path in container_paths:
+            found = any(
+                container_path == image or (repo.is_dir() and container_path.startswith(image + '/') and (repo / container_path[len(image) + 1:]).exists())
+                for image, repo in provided
+            )
+            self.assertTrue(found, f'docker-compose.yml uses {container_path}, which the Dockerfile does not provide')
+
     def test_tftp_serves_the_first_stage_binaries_without_competing_dhcp(self):
-        conf = (REPO_ROOT / 'dnsmasq-pxe.conf').read_text()
+        conf = (REPO_ROOT / 'config' / 'dnsmasq-pxe.conf').read_text()
         self.assertIn('enable-tftp', conf)
         self.assertIn('tftp-root=/var/lib/olly-pxe/tftp', conf)
         self.assertRegex(conf, r'(?m)^port=0$')
         self.assertNotRegex(conf, r'(?m)^dhcp-')
 
     def test_first_stage_binaries_are_built_for_bios_and_uefi_with_the_embedded_script(self):
-        build = (REPO_ROOT / 'build-ipxe.sh').read_text()
+        build = (REPO_ROOT / 'ipxe' / 'build-ipxe.sh').read_text()
         self.assertIn('bin-x86_64-pcbios/undionly.kpxe', build)
         self.assertIn('bin-x86_64-efi/ipxe.efi', build)
         self.assertIn('bin-x86_64-efi/snponly.efi', build)
-        self.assertEqual(build.count('EMBED="$SCRIPT_DIR/embed.ipxe"'), 3)
+        self.assertEqual(build.count('EMBED="$EMBED_FILE"'), 3)
         self.assertIn('#define CONSOLE_FRAMEBUFFER', build, 'BIOS needs the framebuffer console for the graphical menu')
 
     def test_embedded_first_stage_script_chains_the_menu(self):
-        embed = (REPO_ROOT / 'embed.ipxe').read_text().splitlines()
+        embed = (REPO_ROOT / 'ipxe' / 'embed.ipxe').read_text().splitlines()
         self.assertEqual(embed[0], '#!ipxe')
         self.assertIn('dhcp || shell', embed)
-        self.assertTrue(any(re.fullmatch(r'chain http://[\w.-]+:\d+/boot\.ipxe \|\| shell', line) for line in embed), embed)
+        self.assertTrue(any(re.fullmatch(r'chain http://(\$\{next-server\}|[\w.-]+):\d+/boot\.ipxe \|\| shell', line) for line in embed), embed)
 
 
 if __name__ == '__main__':

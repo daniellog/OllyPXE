@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -38,11 +40,9 @@ jobs:
       - name: Ruff
         run: ruff check .
       - name: Bandit
-        run: bandit -r olly_pxe.py ollypxe generate_menu_png.py -ll
-      - name: Gitleaks
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bandit -r olly_pxe.py ollypxe scripts/generate_menu_png.py -ll
+      - name: Gitleaks (MIT-licensed CLI, scans the full history)
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 detect --source /repo --redact --no-banner
 
   docker:
     runs-on: ubuntu-latest
