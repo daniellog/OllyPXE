@@ -2,6 +2,18 @@
 
 Everything here runs on a laptop or on GitHub Actions. Nothing needs access to any particular network, hypervisor or secret store.
 
+**Contents**
+
+<!-- toc -->
+- [Simulated BIOS and UEFI chain (`test_boot_chain.py`)](#simulated-bios-and-uefi-chain-test_boot_chainpy)
+- [QEMU boots (`e2e/test_qemu_boot.py`)](#qemu-boots-e2etest_qemu_bootpy)
+  - [Running locally (Linux)](#running-locally-linux)
+  - [Reading a failure](#reading-a-failure)
+- [Writing tests](#writing-tests)
+  - [`pxe_compat.py`](#pxe_compatpy)
+  - [Shared state](#shared-state)
+<!-- tocstop -->
+
 | Layer | Files | Needs | Time |
 | :--- | :--- | :--- | :--- |
 | Unit and API | `test_metadata.py`, `test_security.py`, `test_pbs_boot.py`, `test_navigation.js` | Python 3.13 with `hashlib.scrypt`, `node`; on Linux also `7z` and `prlimit` | ~30 s |

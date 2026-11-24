@@ -7,6 +7,22 @@
 Guidelines for automation agents and contributors working on this repository. Tests have their own, more
 detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
 
+**Contents**
+
+<!-- toc -->
+- [Layout](#layout)
+- [Core engineering directives](#core-engineering-directives)
+  - [1. Working in the repository](#1-working-in-the-repository)
+  - [2. Dependency philosophy](#2-dependency-philosophy)
+  - [3. Asynchronous operations and the task engine](#3-asynchronous-operations-and-the-task-engine)
+  - [4. Windows SMB permissions guardrail](#4-windows-smb-permissions-guardrail)
+  - [5. Security guardrails](#5-security-guardrails)
+  - [6. EFI handover and netconsole telemetry](#6-efi-handover-and-netconsole-telemetry)
+- [Testing](#testing)
+- [Security and quality tooling](#security-and-quality-tooling)
+- [Deployment](#deployment)
+<!-- tocstop -->
+
 ## Layout
 
 | Path | Contents |
@@ -15,7 +31,7 @@ detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
 | `assets/` | Files served at runtime: logo, icons, iPXE menu backgrounds, `grub.efi` |
 | `config/` | `dnsmasq-pxe.conf` and `smb-pxe.conf`, baked into the image at `/app/config/` |
 | `ipxe/` | First-stage bootloader build: `build-ipxe.sh`, `embed.ipxe`, patches |
-| `scripts/` | Developer tools (`generate_menu_png.py`, `generate_favicon.py`); not part of the image |
+| `scripts/` | Developer tools (`generate_menu_png.py`, `generate_favicon.py`, `update_toc.py`); not part of the image |
 | `tests/` | Test suite; see [tests/README.md](tests/README.md) |
 | `Dockerfile`, `docker-compose.yml`, `.env.example` | One image, three services (`pxe`, `tftp`, `smb`) |
 
@@ -32,6 +48,8 @@ environment variables.
   reserved documentation addresses (`192.0.2.0/24`) in examples and tests.
 - **Licenses**: the project is Apache-2.0 (`LICENSE`). Do not add code, assets or binaries without a clear
   open-source license, and record any third-party component in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Documentation**: update the docs in the same change as the code. After editing a Markdown heading run
+  `python3 scripts/update_toc.py` to refresh the tables of contents (a test fails when they are stale).
 - **Keep the dedication**: do not remove the note about Olly from `NOTICE` or the end of `README.md`.
 
 ### 2. Dependency philosophy

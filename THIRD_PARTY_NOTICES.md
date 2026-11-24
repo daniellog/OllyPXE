@@ -8,6 +8,16 @@ used, under which license, and whether anything from it is redistributed in this
 Open-source status of everything below was checked against the projects' own license statements. No
 proprietary software is required to build, run or test OllyPXE.
 
+**Contents**
+
+<!-- toc -->
+- [Redistributed in this repository](#redistributed-in-this-repository)
+- [Used at build or run time, not redistributed here](#used-at-build-or-run-time-not-redistributed-here)
+- [Development and CI tooling](#development-and-ci-tooling)
+- [Operating-system images](#operating-system-images)
+- [Trademarks](#trademarks)
+<!-- tocstop -->
+
 ## Redistributed in this repository
 
 | File | Component | License | Notes |

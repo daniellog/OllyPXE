@@ -2,6 +2,16 @@
 
 Read this before changing code under `ollypxe/`, `olly_pxe.py`, the Docker/Samba/dnsmasq files, `ipxe/` or anything in `tests/`. Human-oriented detail is in [README.md](README.md).
 
+**Contents**
+
+<!-- toc -->
+- [Always](#always)
+- [Which tests a change needs](#which-tests-a-change-needs)
+- [Rules for the simulator (`ipxe_sim.py`)](#rules-for-the-simulator-ipxe_simpy)
+- [QEMU tests (`e2e/test_qemu_boot.py`)](#qemu-tests-e2etest_qemu_bootpy)
+- [Do not](#do-not)
+<!-- tocstop -->
+
 ## Always
 
 1. Run `python3 -m unittest discover -s tests` before you finish, and `ruff check .`. Use a Python that has `hashlib.scrypt` (not the macOS system Python). The only acceptable failure on macOS is `test_output_and_time_limits` (needs `prlimit`).
@@ -10,7 +20,8 @@ Read this before changing code under `ollypxe/`, `olly_pxe.py`, the Docker/Samba
 4. Clear shared module state your test dirties (`SESSIONS`, `LOGIN_ATTEMPTS`, `IP_FAILURES`, `RATE_BUCKETS`). The per-IP rate limiters cause order-dependent failures otherwise.
 5. Do not use `time.sleep` to wait for threads or servers; shut servers down in `tearDown` / `addCleanup`, and pass short explicit timeouts to anything that has one.
 6. Tests must be runnable locally and on GitHub Actions with nothing but the documented packages. Never add a test that needs a private network, a specific host, credentials or a secret store.
-7. Use only documentation addresses in fixtures (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) or loopback. No real hostnames, no site-specific names.
+7. Keep docs and tests in step: after changing a Markdown heading run `python3 scripts/update_toc.py`; `test_documentation_tables_of_contents_are_current` fails otherwise.
+8. Use only documentation addresses in fixtures (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) or loopback. No real hostnames, no site-specific names.
 
 ## Which tests a change needs
 

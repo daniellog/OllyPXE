@@ -10,6 +10,30 @@ Drop raw ISOs into your storage directory (`/mnt/isos`), and OllyPXE automatical
 
 The application engine is implemented entirely in the Python standard library—zero third-party `pip` dependencies—packaged as a lightweight, multi-service Docker stack.
 
+**Contents**
+
+<!-- toc -->
+- [Architecture & Boot Flow](#architecture--boot-flow)
+  - [Stage Breakdown](#stage-breakdown)
+- [Key Features](#key-features)
+- [ISO Boot Adapters & Distro Support](#iso-boot-adapters--distro-support)
+- [Directory Structure & State Persistence](#directory-structure--state-persistence)
+  - [Host Mounts](#host-mounts)
+- [Windows Driver Injection Architecture](#windows-driver-injection-architecture)
+- [Configuration Reference](#configuration-reference)
+  - [Boot Menu & Display Settings](#boot-menu--display-settings)
+- [Quick Start](#quick-start)
+  - [1. Build and install the iPXE binaries](#1-build-and-install-the-ipxe-binaries)
+  - [2. Configure Environment](#2-configure-environment)
+  - [3. Launch Services](#3-launch-services)
+  - [4. DHCP Server Configuration](#4-dhcp-server-configuration)
+- [Security Model](#security-model)
+- [Testing & Verification](#testing--verification)
+  - [Security & Quality Scanning](#security--quality-scanning)
+- [License](#license)
+- [In memory of Olly](#in-memory-of-olly)
+<!-- tocstop -->
+
 ---
 
 ## Architecture & Boot Flow
@@ -45,7 +69,7 @@ The application engine is implemented entirely in the Python standard library—
 | Stage | Protocol | Endpoint | Description |
 | :--- | :--- | :--- | :--- |
 | **1. DHCP Discovery** | UDP:67/68 | Your DHCP server | Client receives IP address, next-server pointer (`Option 66`), and boot filename (`Option 67`). |
-| **2. iPXE Bootstrap** | TFTP:69 | `olly-pxe-tftp` (`dnsmasq`) | Transfers `ipxe.efi` (UEFI) or `undionly.kpxe` (BIOS) containing embedded script `embed.ipxe`. |
+| **2. iPXE Bootstrap** | TFTP:69 | `olly-pxe-tftp` (`dnsmasq`) | Transfers `ipxe.efi` (UEFI) or `undionly.kpxe` (BIOS). The binaries embed `ipxe/embed.ipxe`, which runs `dhcp` and chains `http://<next-server>:16001/boot.ipxe`. |
 | **3. Menu & Assets** | HTTP:16001 | `olly-pxe` (Python core) | Loads graphical console background, menu definitions, kernels, and initial ramdisks. |
 | **4. Media Transport** | HTTP / SMB | `olly-pxe` / `olly-pxe-smb` | Linux distros fetch rootfs/squashfs via HTTP or CIFS; Windows WinPE maps SMB guest share to launch `setup.exe`. |
 
@@ -60,7 +84,7 @@ The application engine is implemented entirely in the Python standard library—
 - **Windows Driver Injection**: Automatic extraction of VirtIO storage/NIC drivers and custom `.zip` driver package integration into `boot.wim`.
 - **Pure Python Standard Library**: No external `pip` dependencies; fast container startup, zero dependency drift, and minimal footprint.
 - **Asynchronous Task Queue**: Background daemon threads with non-blocking execution for scanning, downloading, deploying, and deleting large ISOs.
-- **Production-Grade Security**: `scrypt` password hashing, sliding-window login rate limiting (HTTP 429), reverse-proxy `X-Forwarded-For` verification, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
+- **Production-Grade Security**: `scrypt` password hashing, per-IP login throttling (HTTP 429), live-revalidated sessions, a strict Content Security Policy, CSRF tokens, reverse-proxy header verification, strict filename sanitization, path traversal containment, SSRF prevention, and a hardened container (see [Security Model](#security-model)).
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
 - **Remote Netconsole Telemetry**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
 - **Automated Boot Tests**: a simulated iPXE client covers every boot adapter on legacy BIOS and UEFI, and QEMU tests boot real virtual machines through the full chain on both firmware types (see [tests/README.md](tests/README.md)). CI runs both on every push.
@@ -73,16 +97,18 @@ OllyPXE analyzes the internal layout of scanned ISOs and assigns the optimal nat
 
 | Adapter | Target Systems | Boot Mechanism | Status |
 | :--- | :--- | :--- | :--- |
-| **`archiso`** | CachyOS, Arch Linux | HTTP netboot passing `BOOTIF` parameter for DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP. Includes hybrid GPU boot targets (AMD APU `amdgpu.sg_display=0`, NVIDIA hybrid) and netconsole logging. | **Verified** |
-| **`casper-cifs` / `linux-casper`** | Ubuntu Desktop 24.04, Linux Mint 22.x | Boots kernel/initrd over HTTP with dynamic Casper CIFS loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion. | **Verified** |
-| **`subiquity`** | Ubuntu Server 24.04 | Netboot with dynamic CIFS loop-mount hook launching Subiquity interactive installer. | **Verified** |
+| **`archiso-nbd`** | CachyOS, Arch Linux (what a freshly scanned Arch-based ISO gets) | Zero-extraction boot: iPXE chains `grub.efi`, which loop-mounts the ISO over HTTP. **UEFI only**: on legacy BIOS the client is told so and returned to the menu. Needs `grub.efi` in `<data dir>/assets/`. | **Verified** |
+| **`archiso`** | Arch-based ISOs deployed with extracted files | HTTP netboot passing `BOOTIF` for DHCP autoconfiguration, mounting `airootfs.sfs` over HTTP. Works on BIOS and UEFI. Includes hybrid GPU presets (AMD APU `amdgpu.sg_display=0`, NVIDIA hybrid) and netconsole logging. | **Verified** |
+| **`linux-casper`** | Ubuntu Desktop and Server 24.04 (Subiquity), Linux Mint 22.x | Boots kernel/initrd over HTTP with a dynamic Casper CIFS loop-mount hook (`casper-cifs-hook.cpio`), avoiding tmpfs RAM exhaustion. | **Verified** |
 | **`dracut-cifs`** | Fedora Workstation 44, Bazzite | Dracut rootfs mounting over CIFS SMB share with LiveOS squashfs (`boot/x86_64/loader/linux` and `liveos/squashfs.img`). | **Verified** |
 | **`debian-installer`** | Debian Netinst (12 / 13) | Chains debian-installer kernel/initrd with loop-mount CPIO hook (`usr/lib/debian-installer-startup.d/S05mount-iso` and `loop.ko`) preserving merged `/usr`, passing `cdrom-detect`. | **Verified** |
-| **`windows`** | Windows 10, 11, Server | Boots `wimboot` kernel, auto-injects VirtIO drivers into `boot.wim`, mounts SMB share, and launches `setup.exe` unattended. | **Verified** |
+| **`windows`** | Windows 10, 11, Server | Boots `wimboot` (supply it in `<data dir>/assets/`), optionally injects VirtIO drivers into `boot.wim`, mounts the SMB share, and launches `setup.exe` unattended. | **Verified** |
 | **`pve-native`** | Proxmox VE 7.x / 8.x / 9.x | Injects ISO directly into RAM disk (`/proxmox.iso`) alongside kernel and initrd. Requires >= 8192 MB VM RAM under UEFI. | **Verified** |
 | **`pbs-native`** | Proxmox Backup Server | Native RAM disk injection with PBS root installation arguments. | **Verified** |
 | **`clonezilla-live`**| Clonezilla Live | Extracts kernel/initrd; passes HTTP URL for `filesystem.squashfs` fetch with `toram`. | **Verified** |
 | **`generic-iso`** | Any El Torito bootable ISO | Emulates CD-ROM drive directly across HTTP via iPXE `sanboot`. | Supported |
+
+**Verified** means the maintainers booted it to its installer or live environment on a real virtual machine; **Supported** means it follows a generic path that is covered by the automated tests but not booted per distribution.
 
 ---
 
@@ -103,7 +129,7 @@ olly-pxe/
 │   ├── tasks.py             # Background task runner, deploy workers, catalog management
 │   ├── util.py              # Safe filesystem helpers, subprocess runners
 │   └── web/                 # Frontend: templates, static JS/CSS (served from /ui/app.js), dashboard renderer
-├── assets/                  # Served at runtime: logo, banner, favicon/touch icon, iPXE menu backgrounds, grub.efi (+ SHA256SUMS)
+├── assets/                  # Logo, banner, favicon/touch icon, iPXE menu backgrounds, grub.efi (+ SHA256SUMS), the tribute photo
 ├── config/                  # Daemon configuration baked into the image
 │   ├── dnsmasq-pxe.conf     # TFTP-only dnsmasq configuration
 │   └── smb-pxe.conf         # Windows WinPE guest Samba configuration
@@ -114,15 +140,20 @@ olly-pxe/
 ├── build/                   # (generated, gitignored) compiled iPXE binaries
 ├── scripts/                 # Developer and operator tools (not part of the image)
 │   ├── generate_menu_png.py # Regenerates assets/menu*.png (needs Pillow)
-│   └── generate_favicon.py  # Regenerates the favicon/touch icon from assets/logo.png (needs Pillow)
-├── tests/                   # Test suite; see tests/README.md (pxe_compat.py is the test-only namespace over ollypxe)
+│   ├── generate_favicon.py  # Regenerates the favicon/touch icon from assets/logo.png (needs Pillow)
+│   └── update_toc.py        # Regenerates (or checks) the tables of contents in the Markdown docs
+├── tests/                   # Test suite; see tests/README.md
+│   └── e2e/                 # QEMU boots of real BIOS and UEFI virtual machines
 ├── .github/workflows/       # CI
 ├── Dockerfile               # One image for the pxe, tftp and smb services
 ├── docker-compose.yml       # pxe, tftp, and smb multi-container composition
 ├── .env.example             # Host configuration template (copy to .env)
 ├── pyproject.toml           # Ruff configuration
 ├── README.md
-└── AGENTS.md                # Instructions for automation agents (tests/AGENTS.md covers tests)
+├── AGENTS.md                # Instructions for automation agents (tests/AGENTS.md covers tests)
+├── LICENSE                  # Apache License 2.0
+├── NOTICE                   # Attribution notices, including the dedication to Olly
+└── THIRD_PARTY_NOTICES.md   # Third-party components and their licenses
 ```
 
 
@@ -144,6 +175,8 @@ Windows PE requires network and disk drivers to reach the SMB installation share
 2. **Import Hook**: Enabling driver injection unpacks `boot.wim` using `wimlib-imagex`, commits driver packages into all WinPE image indexes, and embeds an updated `startup.bat`.
 3. **SMB Permissions**: Samba is configured with `acl allow execute always = yes` under `[isos]`. This allows WinPE `CreateProcess` to execute `setup.exe` directly from read-only `0644` media files without access denials.
 
+**Prerequisite**: download [`wimboot`](https://github.com/ipxe/wimboot/releases/latest) and place it in `<data dir>/assets/wimboot`. (The UEFI Arch/CachyOS entry likewise needs `grub.efi` from this repository's `assets/` copied to `<data dir>/assets/grub.efi`.)
+
 ---
 
 ## Configuration Reference
@@ -152,11 +185,11 @@ All runtime variables are loaded from `.env` in the project root:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.0.2.10`). |
+| `OLLY_PXE_HOST` | *(set it)* | Name or IP your PXE clients use to reach the server (e.g. `192.0.2.10`). If unset the server guesses its own address and logs a warning; inside a container that guess is wrong. |
 | `OLLY_PXE_PORT` | `16001` | External HTTP service port. |
 | `OLLY_PXE_NETCONSOLE_PORT` | `6666` | UDP port for incoming client kernel `netconsole` datagrams. |
 | `OLLY_PXE_USER` | `admin` | Bootstrap administrator username. |
-| `OLLY_PXE_PASSWORD` | *(Required)* | Bootstrap administrator password. |
+| `OLLY_PXE_PASSWORD` | *(set it)* | Bootstrap administrator password; a warning is logged if it is empty or still the example value. |
 | `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Host path for extracted media, configs, databases, and TFTP root. |
 | `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Host storage directory for ISO images. |
 | `OLLY_PXE_TRUSTED_PROXIES` | *(empty)* | Comma-separated reverse proxy IPs trusted to provide `X-Forwarded-For` and `X-Forwarded-Proto`. Nothing is trusted unless set. |
@@ -179,13 +212,18 @@ Persistent iPXE boot console configuration managed via Web UI (`#settings`) or `
 
 ## Quick Start
 
-### 1. Build iPXE Binaries
+### 1. Build and install the iPXE binaries
 
-Compile `ipxe.efi` and `undionly.kpxe` with the chain-load script embedded:
+Compile `undionly.kpxe` (legacy BIOS) and `ipxe.efi` (x86-64 UEFI) with the chain-load script embedded, then
+copy them into the TFTP root, which is `tftp/` inside your data directory:
 
 ```bash
-./ipxe/build-ipxe.sh
+./ipxe/build-ipxe.sh                      # needs git, make, gcc, binutils, perl, liblzma-dev; writes build/
+mkdir -p /var/lib/olly-pxe/tftp
+cp build/undionly.kpxe build/ipxe.efi build/snponly.efi /var/lib/olly-pxe/tftp/
 ```
+
+By default the binaries chain to `http://<next-server>:16001/boot.ipxe`, i.e. the DHCP next-server on the default port. To bake in a different address or port, set `OLLY_PXE_BOOT_URL`, for example `OLLY_PXE_BOOT_URL=http://pxe.example.net:8080/boot.ipxe ./ipxe/build-ipxe.sh`. `OLLY_PXE_BUILD_DIR` changes the output directory.
 
 ### 2. Configure Environment
 
@@ -208,15 +246,15 @@ OllyPXE does not run an authoritative DHCP server. Configure your existing netwo
 
 Replace `<tftp-server-ip>` with the IP address of the machine hosting OllyPXE.
 
+The bundled build targets **legacy BIOS and x86-64 UEFI**. 32-bit UEFI and ARM clients are not supported by these binaries.
+
 #### Option Architecture Mapping (RFC 4578)
 
 | Architecture Code | Client Environment | Boot File |
 | :--- | :--- | :--- |
 | `00:00` | Intel x86PC (Legacy BIOS) | `undionly.kpxe` |
-| `00:06` | EFI 32-bit (IA32) | `ipxe.efi` |
 | `00:07` | EFI x86-64 (BC) | `ipxe.efi` |
 | `00:09` | EFI x86-64 (x86-64 EFI) | `ipxe.efi` |
-| `00:0b` | EFI ARM 64-bit | `ipxe.efi` |
 
 ---
 
@@ -227,9 +265,7 @@ Replace `<tftp-server-ip>` with the IP address of the machine hosting OllyPXE.
 3. Configure the following fields:
    - **Next Server**: `<tftp-server-ip>`
    - **Default BIOS filename**: `undionly.kpxe`
-   - **UEFI 32 bit filename**: `ipxe.efi`
    - **UEFI 64 bit filename**: `ipxe.efi`
-   - **ARM 64 bit filename**: `ipxe.efi`
 4. Save and Apply Changes.
 
 ---
@@ -241,16 +277,12 @@ Add to `/etc/dnsmasq.conf` or `/etc/config/dhcp`:
 ```ini
 # Match client architecture (Option 93)
 dhcp-match=set:bios,option:client-arch,0
-dhcp-match=set:efi32,option:client-arch,6
 dhcp-match=set:efi64,option:client-arch,7
 dhcp-match=set:efi64,option:client-arch,9
-dhcp-match=set:arm64,option:client-arch,11
 
 # Serve matching iPXE bootloader from TFTP server
 dhcp-boot=tag:bios,undionly.kpxe,,<tftp-server-ip>
-dhcp-boot=tag:efi32,ipxe.efi,,<tftp-server-ip>
 dhcp-boot=tag:efi64,ipxe.efi,,<tftp-server-ip>
-dhcp-boot=tag:arm64,ipxe.efi,,<tftp-server-ip>
 ```
 
 ---
@@ -267,10 +299,6 @@ subnet 192.168.1.0 netmask 255.255.255.0 {
   next-server <tftp-server-ip>;
 
   if option arch = 00:07 or option arch = 00:09 {
-    filename "ipxe.efi";
-  } elsif option arch = 00:06 {
-    filename "ipxe.efi";
-  } elsif option arch = 00:0b {
     filename "ipxe.efi";
   } else {
     filename "undionly.kpxe";
@@ -354,7 +382,7 @@ The suite has three layers, all runnable on a laptop or on GitHub Actions:
 
 See [tests/README.md](tests/README.md) for how to run the QEMU boots locally, how to read a failure and how to add tests, and [tests/AGENTS.md](tests/AGENTS.md) for the rules contributors and agents follow.
 
-The tests do not install full distributions (installer images are multi-gigabyte). The adapters marked **Verified** below were booted to their installer or live environment by the maintainers on real virtual machines.
+The tests do not install full distributions (installer images are multi-gigabyte). Adapters marked **Verified** in [ISO Boot Adapters & Distro Support](#iso-boot-adapters--distro-support) were additionally booted to their installer or live environment by the maintainers on real virtual machines.
 
 ### Security & Quality Scanning
 
@@ -364,8 +392,8 @@ OllyPXE maintains a strict zero-dependency standard library design for its runti
 | :--- | :--- | :--- |
 | **Bandit** | Static Application Security Testing (SAST) | `bandit -r olly_pxe.py ollypxe scripts/generate_menu_png.py -ll` |
 | **Ruff** | Python linting and code quality | `ruff check .` |
-| **Gitleaks** | Secret and credential leak detection | `gitleaks detect --no-git` |
-| **Hadolint / Trivy** | Container definition & vulnerability scanning | `hadolint Dockerfile` |
+| **Gitleaks** | Secret and credential leak detection (including history) | `gitleaks detect --source .` |
+| **Hadolint / Trivy** | Container definition & vulnerability scanning | `hadolint Dockerfile`, `trivy image olly-pxe:latest` |
 
 ---
 

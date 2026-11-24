@@ -9,6 +9,7 @@ reached a hand-off with the arguments the installer needs.
 These tests prove the served chain is complete and consistent per firmware. Whether a given installer
 then actually reaches its UI is verified on hardware by scripts/pxe_vm_boot.py.
 """
+import importlib.util
 import re
 import sys
 import tempfile
@@ -378,6 +379,15 @@ class InfrastructureContractTests(unittest.TestCase):
         self.assertIn('In memory of Olly', readme.split('## License')[-1])
         self.assertTrue((REPO_ROOT / 'assets' / 'in-memory-of-olly.jpg').is_file())
         self.assertIn('LICENSE NOTICE', (REPO_ROOT / 'Dockerfile').read_text(), 'built images carry the license')
+
+    def test_documentation_tables_of_contents_are_current(self):
+        spec = importlib.util.spec_from_file_location('update_toc', REPO_ROOT / 'scripts' / 'update_toc.py')
+        toc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(toc)
+        for name in toc.DOCUMENTS:
+            text = (REPO_ROOT / name).read_text(encoding='utf-8')
+            self.assertIn(toc.START, text, f'{name} has no table of contents markers')
+            self.assertEqual(toc.render(text), text, f'{name}: run python3 scripts/update_toc.py')
 
     def test_tftp_serves_the_first_stage_binaries_without_competing_dhcp(self):
         conf = (REPO_ROOT / 'config' / 'dnsmasq-pxe.conf').read_text()
