@@ -139,7 +139,7 @@ class InstallerBootChainTests(BootChainTestCase):
                 with self.subTest(platform=platform, profile=slug):
                     outcome = self.boot_profile(platform, slug)
                     self.assertEqual(outcome.handoff.kind, 'linux')
-                    self.assertEqual(outcome.command_before('boot'), 'console --reset')
+                    self.assertEqual(outcome.command_before('boot'), 'console')
 
     def test_casper_mounts_the_iso_over_the_raw_isos_share(self):
         for platform in PLATFORMS:
@@ -289,7 +289,7 @@ class MenuAndFirmwareTests(BootChainTestCase):
                     elif picture:
                         self.assertEqual(fetched, [picture])
                     else:
-                        self.assertEqual(outcome.console, ['--reset'])
+                        self.assertEqual(outcome.console, [''])
                     self.assertEqual(outcome.failed_requests, [])
 
     def test_menu_is_still_reached_when_the_framebuffer_console_is_unavailable(self):
@@ -304,7 +304,7 @@ class MenuAndFirmwareTests(BootChainTestCase):
             with self.subTest(platform=platform):
                 outcome = self.boot(platform, '1', 'm', '3', 'iso-gparted')
                 self.assertEqual(outcome.handoff.kind, 'sanboot-iso')
-                self.assertEqual(outcome.console[-1], '--reset')
+                self.assertEqual(outcome.console[-1], '')
 
 
 class InfrastructureContractTests(unittest.TestCase):
@@ -413,6 +413,13 @@ class InfrastructureContractTests(unittest.TestCase):
             text = (REPO_ROOT / name).read_text(encoding='utf-8')
             self.assertIn(toc.START, text, f'{name} has no table of contents markers')
             self.assertEqual(toc.render(text), text, f'{name}: run python3 scripts/update_toc.py')
+
+    def test_every_split_service_healthchecks_its_own_protocol(self):
+        """The image HEALTHCHECK probes the manager's HTTP port, so smb/tftp must override it."""
+        compose = (REPO_ROOT / 'docker-compose.split.yml').read_text().split('\nnetworks:')[0]
+        self.assertEqual(compose.count('\n    healthcheck:'), 3, 'pxe, tftp and smb each need one')
+        self.assertIn("create_connection(('127.0.0.1',445)", compose, 'smb must probe its own 445 listener')
+        self.assertIn('"pgrep", "-x", "dnsmasq"', compose, 'tftp must check the dnsmasq process')
 
     def test_tftp_serves_the_first_stage_binaries_without_competing_dhcp(self):
         conf = (REPO_ROOT / 'config' / 'dnsmasq-pxe.conf').read_text()

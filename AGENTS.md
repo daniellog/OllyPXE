@@ -89,7 +89,7 @@ environment variables.
 - **Boot milestones**: PXE chain events are stored through `record_boot()` in SQLite `boot_events` and exposed to authenticated users at `/api/boots`.
 
 ### 6. EFI handover and netconsole telemetry
-- **EFI GOP handover**: every boot adapter issues `console --reset ||` immediately before `boot` to reset the EFI framebuffer state left by iPXE's graphical mode. Archiso profiles boot with `copytoram=auto console=tty0 earlycon=efifb` for a clean DRM/KMS takeover.
+- **EFI GOP handover**: every boot adapter issues a bare `console ||` immediately before `boot` (iPXE has no `--reset` option; an option-less `console` is the reset: `efifb_configure(NULL)` calls `efifb_fini()` and restores the saved mode) to reset the EFI framebuffer state left by iPXE's graphical mode. Archiso profiles boot with `copytoram=auto console=tty0 earlycon=efifb` for a clean DRM/KMS takeover.
 - **Netconsole listener (UDP 6666)**: default Archiso arguments configure `netconsole=+@/,6666@{host}/` so early kernel `printk` output reaches the server before userspace starts.
 - **Kernel logs**: datagrams are stored in SQLite `kernel_logs` (indexed by client IP and time, capped at 5000 rows) and queried through authenticated `GET /api/boots/logs` (`client_ip`, `limit`), with `POST /api/boots/log` as a fallback.
 

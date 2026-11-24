@@ -52,7 +52,7 @@ jobs:
             OLLY_PXE_BOOT_URL=http://10.0.2.2:16001/boot.ipxe OLLY_PXE_BUILD_DIR=build/e2e ./ipxe/build-ipxe.sh
           fi
       - name: Boot tests
-        run: OLLY_PXE_E2E=1 python -m unittest tests.e2e.test_qemu_boot -v
+        run: OLLY_PXE_E2E=1 python -m unittest tests.e2e.test_qemu_boot tests.e2e.test_vm_boot_tests -v
 
   lint-and-scan:
     runs-on: ubuntu-latest

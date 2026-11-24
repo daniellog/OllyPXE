@@ -1,4 +1,5 @@
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -370,6 +371,7 @@ class CapabilitySafetyTests(unittest.TestCase):
         for data in (self.cpio('../init'), self.cpio('/init'), self.cpio('init', b'x'*(256*1024+1)), self.cpio('init')[:-2]):
             with self.assertRaises(ValueError): pxe.initrd_scripts(data)
 
+    @unittest.skipUnless(shutil.which('prlimit'), 'bounded_run relies on Linux prlimit')
     def test_output_and_time_limits(self):
         import sys
         with self.assertRaises(ValueError):

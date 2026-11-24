@@ -247,15 +247,23 @@ class IpxeClient:
 
     # --- display ---
 
+    # iPXE's own `console` options (src/hci/commands/console_cmd.c), plus `--scale` from
+    # ipxe/patches/ipxe-fbcon-scale.patch. Anything else is a usage error, as in real iPXE.
+    console_opts = ('--x', '--y', '--left', '--right', '--top', '--bottom', '--depth',
+                    '--picture', '--keep', '--scale')
+
     def cmd_console(self, rest):
         self.outcome.console.append(rest)
-        if rest.strip() == '--reset':
-            return True
+        words = rest.split()
+        if any(word.startswith('-') and word not in self.console_opts for word in words):
+            return False
+        if not words:
+            return True  # bare `console` resets the framebuffer
         if not self.console_supported:
             return False
-        match = re.search(r'--picture\s+(\S+)', rest)
-        if match:
-            status, _ = self._fetch(match.group(1))
+        picture = words[words.index('--picture') + 1] if '--picture' in words[:-1] else None
+        if picture:
+            status, _ = self._fetch(picture)
             return status < 400
         return True
 

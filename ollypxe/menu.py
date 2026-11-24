@@ -4,7 +4,7 @@ HINT = 'Up/Down: select   Enter: boot   A/O/U: category   L: local disk   F: fir
 DISPLAY_MODES = ('mode-1080p', 'mode-low', 'mode-text')
 MODE_DESCRIPTIONS = {'mode-1080p': '1080p default', 'mode-low': '1024x768 default', 'mode-text': 'text mode default'}
 
-_BIOS_CONSOLE = 'console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||'
+_BIOS_CONSOLE = 'console --x 1024 --y 768 || console --x 800 --y 600 || console ||'
 _LOW_RES_ARGS = '--scale 1 --left 300 --right 24 --top 54 --bottom 44'
 
 
@@ -39,11 +39,11 @@ def _mode_select(settings, base):
         'goto menu',
         '',
         ':mode-low',
-        f'console --x 1024 --y 768 {low} || console --x 800 --y 600 {low} || console --x 1024 --y 768 || console --x 800 --y 600 || console --reset ||',
+        f'console --x 1024 --y 768 {low} || console --x 800 --y 600 {low} || console --x 1024 --y 768 || console --x 800 --y 600 || console ||',
         'goto menu',
         '',
         ':mode-text',
-        'console --reset ||',
+        'console ||',
         'goto menu',
     ]
 

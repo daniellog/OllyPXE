@@ -16,20 +16,20 @@ Open work, roughly in priority order. Tick items off (or delete them) as they la
 
 ## Compose and install
 
-- [ ] **Fix the SMB container healthcheck** in `docker-compose.split.yml`. It inherits the image check, which probes port 16001 and so always reports `unhealthy`.
-- [ ] Publish the container image to GHCR from the release workflow and replace the `build:` lines in the install guides (the owner name is assumed; confirm it first).
+- [x] **Fix the SMB container healthcheck** in `docker-compose.split.yml`. It inherits the image check, which probes port 16001 and so always reports `unhealthy`. (Now probes its own 445 listener; `tftp` likewise stopped passing on the pxe container's published port and checks the dnsmasq process. `test_every_split_service_healthchecks_its_own_protocol` guards both.)
+- [ ] Make the GHCR image publicly pullable. `release.yml` already pushes `ghcr.io/daniellog/ollypxe` and `docker-compose.yml` already pulls it, so only the package visibility is unverified: an anonymous manifest request returns `DENIED`. (`docker-compose.split.yml` keeps `build:` on purpose; the vmtest overlay adds build args.)
 - [ ] Try the Unraid template and the Portainer stack on real systems; both are untested.
 - [ ] Add a VM-enabled variant of the Unraid and Proxmox LXC guides (`/dev/kvm` passthrough, `OLLY_PXE_VM_DIR`).
 
 ## Boot scripts
 
-- [ ] Scripts emit `console --reset ||`, which is not an iPXE command (it prints usage and the boot carries on). Replace it with something that really resets the framebuffer, or remove it.
+- [x] Scripts emit `console --reset ||`, which is not an iPXE command (it prints usage and the boot carries on). Replace it with something that really resets the framebuffer, or remove it. (Now a bare `console ||`; the simulator rejects unknown options so this cannot regress.)
 - [ ] Windows 11 and Proxmox VE failed a legacy-BIOS boot earlier and were never investigated.
 
 ## Tests
 
-- [ ] `tests/test_metadata.py::CapabilitySafetyTests::test_output_and_time_limits` fails on macOS (it relies on Linux `prlimit` behaviour). Skip it there or make it portable.
-- [ ] Run `tests/e2e/test_vm_boot_tests.py` in CI on a runner with QEMU, not only by hand.
+- [x] `tests/test_metadata.py::CapabilitySafetyTests::test_output_and_time_limits` fails on macOS (it relies on Linux `prlimit` behaviour). Skip it there or make it portable. (Skipped when `prlimit` is missing.)
+- [x] Run `tests/e2e/test_vm_boot_tests.py` in CI on a runner with QEMU, not only by hand. (Added to the `qemu-boot` job alongside `test_qemu_boot`.)
 
 ## Before going public
 

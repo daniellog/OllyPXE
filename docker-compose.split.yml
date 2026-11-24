@@ -79,6 +79,15 @@ services:
     volumes:
       - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
     depends_on: [pxe]
+    healthcheck:
+      # dnsmasq has no HTTP port, so the image's own check would probe the
+      # manager's 16001 and pass on the wrong container. Host networking rules
+      # out a loopback probe of TFTP too (dnsmasq binds eth0 only), so check the
+      # process instead.
+      test: ["CMD", "pgrep", "-x", "dnsmasq"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
   smb:
     image: olly-pxe:latest
@@ -94,6 +103,13 @@ services:
     ports:
       - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:139:139"
       - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:445:445"
+    healthcheck:
+      # smbd serves SMB, not HTTP: the image's inherited 16001/healthz probe
+      # fails forever.
+      test: ["CMD", "python3", "-c", "import socket;socket.create_connection(('127.0.0.1',445),5).close()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
     volumes:
       - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
       - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos:ro"
