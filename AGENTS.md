@@ -20,7 +20,7 @@ detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
   - [6. EFI handover and netconsole telemetry](#6-efi-handover-and-netconsole-telemetry)
 - [Testing](#testing)
 - [Security and quality tooling](#security-and-quality-tooling)
-- [Boot tests](#boot-tests)
+- [Try an ISO (boot tests)](#try-an-iso-boot-tests)
 - [Installation and packaging](#installation-and-packaging)
 - [Deployment](#deployment)
 <!-- tocstop -->
@@ -116,14 +116,15 @@ gitleaks detect --source .                                            # secrets,
 hadolint Dockerfile                                                   # Dockerfile lint
 ```
 
-## Boot tests
+## Try an ISO (boot tests)
 
-`ollypxe/boottest.py` (engine) and `ollypxe/vmprovider.py` (where the machine comes from) implement the Boot tests page. Rules:
+`ollypxe/boottest.py` (engine) and `ollypxe/vmprovider.py` (where the machine comes from) implement the **Try an ISO** page. Rules:
 
 - **One-shot, one client.** A test only ever replaces `/boot.ipxe` for the client it claimed (`script_override`), and only one test runs at a time. Never make it affect other clients, and keep the rule that virtual-machine tests accept only this host's own addresses.
 - **Admins start tests**, through `POST_ADMIN` (CSRF-checked). Read access follows the normal login rule.
 - **No shell, ever.** The QEMU command is a fixed argument list built from validated values (`firmware` is an enum, memory/CPUs/timeout are clamped integers, the profile must exist). Do not interpolate user text into it.
-- **Evidence over screens.** Pass or fail comes from what the server saw; screen text only upgrades `delivered` to `booted`. iPXE's own URL lines must never count as a booted guest (`IPXE_PROGRESS`).
+- **Evidence over screens.** The boot check comes from what the server saw; screen text only upgrades `delivered` to `booted`. Every line iPXE prints must be discarded before looking for guest text (`IPXE_LINE`): a live run once reported a booted guest while iPXE was still downloading the initrd.
+- **Interactive machines outlive the verdict.** A failed or stuck boot check must not stop the machine (the user is watching the console); only Stop, a shut down, or `MAX_RUNTIME` end it. Console input is whitelisted in `vmprovider.KEYS`/`qmp_input_events`; never forward free text to QMP.
 - **A new hypervisor is a new provider class** in `vmprovider.py` (`available`, `start`, `alive`, `screenshot`, `stop`, `manages_vm`, `screenshots`); the engine does not change.
 - Tests: `tests/test_boottest.py` (no VM needed) and `tests/e2e/test_vm_boot_tests.py` (real QEMU, opt-in).
 
