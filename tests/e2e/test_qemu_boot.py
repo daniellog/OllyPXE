@@ -99,7 +99,11 @@ class Monitor:
         if self.sock is None:
             sock = socket.socket(socket.AF_UNIX)
             sock.settimeout(5)
-            sock.connect(str(self.path))
+            try:
+                sock.connect(str(self.path))
+            except OSError:
+                sock.close()
+                raise
             self.sock = sock
 
     def send_keys(self, *keys):
