@@ -21,7 +21,7 @@ MAGIC = b'\x63\x82\x53\x63'
 ARCH = {'bios': 0, 'efi64': 7}
 
 
-def build(kind, xid, mac, arch, ipxe, requested_ip=None, server_ip=None):
+def build(kind, xid, mac, arch, ipxe, requested_ip=None, server_ip=None, vendor=None):
     packet = struct.pack('!BBBBIHHIIII16s64s128s', 1, 1, 6, 0, xid, 0, 0x8000, 0, 0, 0, 0, mac + b'\0' * 10, b'', b'') + MAGIC
     options = [(53, bytes([kind])), (93, struct.pack('!H', ARCH[arch])), (94, b'\x01\x02\x01'),
                (60, f'PXEClient:Arch:{ARCH[arch]:05d}:UNDI:002001'.encode()), (55, bytes([1, 3, 6, 43, 54, 60, 66, 67]))]
@@ -31,8 +31,25 @@ def build(kind, xid, mac, arch, ipxe, requested_ip=None, server_ip=None):
         options.append((50, socket.inet_aton(requested_ip)))
     if server_ip:
         options.append((54, socket.inet_aton(server_ip)))
+    if vendor:
+        options.append((43, vendor))
     body = b''.join(bytes([code, len(value)]) + value for code, value in options)
     return packet + body + b'\xff'
+
+
+def menu_types(vendor):
+    """Boot server types offered in the PXE menu (sub-option 9) of option 43."""
+    index, types = 0, []
+    while index + 2 <= len(vendor):
+        code, length = vendor[index], vendor[index + 1]
+        value = vendor[index + 2:index + 2 + length]
+        if code == 9:
+            position = 0
+            while position + 3 <= len(value):
+                types.append(struct.unpack('!H', value[position:position + 2])[0])
+                position += 3 + value[position + 2]
+        index += 2 + length
+    return types
 
 
 def parse(data, xid):
@@ -54,6 +71,7 @@ def parse(data, xid):
         'file': data[108:236].split(b'\0', 1)[0].decode(errors='replace') or None,
         'option_67': options[67].rstrip(b'\0').decode(errors='replace') if 67 in options else None,
         'has_option_43': 43 in options,
+        'menu_types': menu_types(options.get(43, b'')),
         'vendor_class': options[60].decode(errors='replace') if 60 in options else None,
     }
 
@@ -86,7 +104,11 @@ def probe(arch, ipxe, timeout):
     if not offer:
         return result
     target = offer['server_id'] or offer['from']
-    sock.sendto(build(3, xid, mac, arch, ipxe, server_ip=target), (target, 4011))
+    vendor = None
+    if offer['menu_types']:
+        vendor = bytes([71, 4]) + struct.pack('!HH', offer['menu_types'][0], 0)
+        result['selected_type'] = offer['menu_types'][0]
+    sock.sendto(build(3, xid, mac, arch, ipxe, server_ip=target, vendor=vendor), (target, 4011))
     result['ack'] = receive(sock, xid, time.time() + timeout)
     return result
 
