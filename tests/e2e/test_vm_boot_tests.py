@@ -64,7 +64,7 @@ class VmBootTestFeature(unittest.TestCase):
             [sys.executable, str(REPO_ROOT / 'olly_pxe.py')], cwd=REPO_ROOT, stdout=log, stderr=subprocess.STDOUT,
             env={**os.environ, 'OLLY_PXE_ROOT': str(root), 'OLLY_PXE_ISO_DIR': str(cls.work / 'isos'), 'OLLY_PXE_PORT': str(PORT),
                  'OLLY_PXE_NETCONSOLE_PORT': '16667', 'OLLY_PXE_PASSWORD': PASSWORD, 'OLLY_PXE_TFTP': 'off', 'OLLY_PXE_SMB': 'off',
-                 'OLLY_PXE_HOST': os.environ.get('OLLY_PXE_E2E_HOST', '127.0.0.1')},
+                 'OLLY_PXE_HOST': os.environ.get('OLLY_PXE_E2E_HOST', qemu_boot.GUEST_HOST)},
         )
         cls.addClassCleanup(cls.stop_server)
         deadline = time.time() + 30
