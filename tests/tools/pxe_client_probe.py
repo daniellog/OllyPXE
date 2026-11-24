@@ -21,8 +21,8 @@ MAGIC = b'\x63\x82\x53\x63'
 ARCH = {'bios': 0, 'efi64': 7}
 
 
-def build(kind, xid, mac, arch, ipxe, requested_ip=None, server_ip=None, vendor=None):
-    packet = struct.pack('!BBBBIHHIIII16s64s128s', 1, 1, 6, 0, xid, 0, 0x8000, 0, 0, 0, 0, mac + b'\0' * 10, b'', b'') + MAGIC
+def build(kind, xid, mac, arch, ipxe, requested_ip=None, server_ip=None, vendor=None, ciaddr='0.0.0.0'):
+    packet = struct.pack('!BBBBIHHIIII16s64s128s', 1, 1, 6, 0, xid, 0, 0x8000, struct.unpack('!I', socket.inet_aton(ciaddr))[0], 0, 0, 0, mac + b'\0' * 10, b'', b'') + MAGIC
     options = [(53, bytes([kind])), (93, struct.pack('!H', ARCH[arch])), (94, b'\x01\x02\x01'),
                (60, f'PXEClient:Arch:{ARCH[arch]:05d}:UNDI:002001'.encode()), (55, bytes([1, 3, 6, 43, 54, 60, 66, 67]))]
     if ipxe:
@@ -90,6 +90,12 @@ def receive(sock, xid, deadline):
     return None
 
 
+def own_address(peer):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect((peer, 4011))
+        return probe.getsockname()[0]
+
+
 def probe(arch, ipxe, timeout):
     xid = int.from_bytes(os.urandom(4), 'big')
     mac = bytes.fromhex('525400') + os.urandom(3)
@@ -108,7 +114,7 @@ def probe(arch, ipxe, timeout):
     if offer['menu_types']:
         vendor = bytes([71, 4]) + struct.pack('!HH', offer['menu_types'][0], 0) + b'\xff'
         result['selected_type'] = offer['menu_types'][0]
-    sock.sendto(build(3, xid, mac, arch, ipxe, server_ip=target, vendor=vendor), (target, 4011))
+    sock.sendto(build(3, xid, mac, arch, ipxe, server_ip=target, vendor=vendor, ciaddr=own_address(target)), (target, 4011))
     result['ack'] = receive(sock, xid, time.time() + timeout)
     return result
 
