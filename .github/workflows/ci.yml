@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install system tools used by the tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full util-linux wimtools
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Verify committed binaries
+        run: cd assets && sha256sum -c SHA256SUMS
+
+  lint-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install analysis tools
+        run: pip install ruff bandit
+      - name: Ruff
+        run: ruff check .
+      - name: Bandit
+        run: bandit -r olly_pxe.py ollypxe generate_menu_png.py -ll
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+      - name: Build image
+        run: docker build -t olly-pxe:ci .
+      - name: Validate compose file
+        run: cp .env.example .env && docker compose config -q

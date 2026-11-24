@@ -18,6 +18,13 @@ services:
     env_file: .env
     security_opt:
       - no-new-privileges:true
+    # Least privilege: no capabilities beyond reading/writing the root-owned library
+    # and extracted media, and an immutable root filesystem (scratch space is tmpfs).
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE, FOWNER]
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g
     # Note: Running as root (default UID:GID 0:0) is required for full functionality:
     # 7z extraction, loop mounting ISOs, and writing to root-owned volume mounts.
     # Non-root UID/GID can be configured via OLLY_PXE_UID and OLLY_PXE_GID if host volume
@@ -34,9 +41,10 @@ services:
     volumes:
       - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
       - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos"
-      # Read our own container log (read-only) so the UI can show it without
-      # exposing the Docker socket.
-      - "${OLLY_DOCKER_LOG_DIR:-/var/lib/docker/containers}:/docker-logs:ro"
+      # Opt-in: set OLLY_DOCKER_LOG_DIR=/var/lib/docker/containers to let the UI tail this
+      # container's log. That mount exposes every container's logs on the host to this
+      # service, so it defaults to an empty directory and the UI falls back to a hint.
+      - "${OLLY_DOCKER_LOG_DIR:-/var/empty}:/docker-logs:ro"
     # The docker.sh host defaults to the journald driver; use json-file here so
     # the log file above exists and can be tailed from inside the container.
     logging:
@@ -78,8 +86,8 @@ services:
       - mkdir -p /run/samba /var/log/samba /var/lib/samba/private /var/cache/samba &&
         exec smbd --foreground --no-process-group --configfile=/app/smb-pxe.conf
     ports:
-      - "139:139"
-      - "445:445"
+      - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:139:139"
+      - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:445:445"
     volumes:
       - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
       - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos:ro"

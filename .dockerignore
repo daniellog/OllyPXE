@@ -1,9 +1,17 @@
 .git
 .gitignore
+.github
 __pycache__
 *.pyc
 *.env
 .env
+.ruff_cache
+.pytest_cache
+.DS_Store
 backups
+build
 data
+tests
+scripts
 README.md
+AGENTS.md

@@ -119,18 +119,20 @@ State is retained on the Docker host across container updates and rebuilds.
 ├── docker-compose.yml       # pxe, tftp, and smb multi-container composition
 ├── dnsmasq-pxe.conf         # TFTP-only dnsmasq configuration
 ├── smb-pxe.conf             # Windows WinPE guest Samba configuration
-├── olly_pxe.py              # CLI entrypoint and package re-export shim
+├── olly_pxe.py              # Entry point (HTTP server, netconsole listener, catalog refresh)
 ├── ollypxe/                 # Modular application package
-│   ├── adapters.py          # iPXE script templates and loopback initrd hooks
+│   ├── adapters.py          # iPXE/GRUB script templates, WinPE startup script, loopback initrd hooks
+│   ├── config.py            # Advertised host/port shared by all modules
 │   ├── db.py                # SQLite schema, user auth, sessions, boot logging
 │   ├── detector.py          # ISO format introspection, WIM inspection, metadata
-│   ├── server.py            # HTTP request router, BaseHTTPRequestHandler, log streaming
+│   ├── menu.py              # /boot.ipxe menu generator
+│   ├── server.py            # HTTP request router (route tables), BaseHTTPRequestHandler, log streaming
 │   ├── tasks.py             # Background task runner, deploy workers, catalog management
 │   ├── util.py              # Safe filesystem helpers, subprocess runners
-│   └── web.py               # HTML/CSS/JS frontend template renderers
+│   └── web/                 # Frontend: templates, static JS/CSS (served from /ui/app.js), dashboard renderer
 ├── scripts/                 # Operational and testing scripts
 │   └── test_vm129_distros.py # Automated Proxmox VM network boot OCR test runner
-└── tests/                   # Comprehensive regression test suite
+└── tests/                   # Regression suite (pxe_compat.py is the test-only flat namespace over ollypxe)
 ```
 
 ### Host Mounts
@@ -139,7 +141,7 @@ State is retained on the Docker host across container updates and rebuilds.
 | :--- | :--- | :--- |
 | `${OLLY_PXE_DATA_DIR}` (`/var/lib/olly-pxe`) | `/var/lib/olly-pxe` | Profiles, local database, extracted kernels, initrds, injected `boot.wim`, TFTP binaries |
 | `${OLLY_PXE_ISO_DIR_HOST}` (`/mnt/isos`) | `/mnt/isos` | Raw ISO files managed via the Web UI |
-| `${OLLY_DOCKER_LOG_DIR}` | `/docker-logs:ro` | Read-only container logs for Web UI service log streaming |
+| `${OLLY_DOCKER_LOG_DIR}` (opt-in, default `/var/empty`) | `/docker-logs:ro` | Docker container logs for Web UI service log streaming; exposes every container's logs to the pxe service, so enable deliberately |
 
 ---
 
@@ -167,7 +169,10 @@ All runtime variables are loaded from `.env` in the project root:
 | `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Host path for extracted media, configs, databases, and TFTP root. |
 | `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Host storage directory for ISO images. |
 | `OLLY_PXE_TRUSTED_PROXIES` | `192.0.2.3` | Comma-separated list of reverse proxy IPs trusted to provide `X-Forwarded-For`. |
-| `OLLY_DOCKER_LOG_DIR` | `/var/lib/docker/containers` | Host Docker log directory for UI log streaming. |
+| `OLLY_DOCKER_LOG_DIR` | `/var/empty` | Set to `/var/lib/docker/containers` to enable UI log streaming (opt-in; see Host Mounts). |
+| `OLLY_PXE_SMB_BIND` | `0.0.0.0` | Host address the SMB shares (139/445) are published on; Samba also only answers private networks (`hosts allow`). |
+| `OLLY_PXE_FETCH_ALLOW_PRIVATE` | *(unset)* | Set to `1` to let ISO/driver URL fetches reach private (RFC1918) addresses such as a local mirror. |
+| `OLLY_PXE_LOG_LEVEL` | `INFO` | Manager log level. |
 
 ### Boot Menu & Display Settings
 
@@ -328,12 +333,16 @@ set [find address="192.168.1.0/24"] next-server=<tftp-server-ip> boot-file-name=
 ## Security Model
 
 - **Authentication**: HTTP Basic authentication backed by local SQLite storage (`users.sqlite3`, mode `0600`) utilizing `scrypt` hashing with unique per-user salts.
-- **Login Rate Limiting**: Max 5 failed login attempts per 300-second window per client IP/user (`429 Too Many Requests`), with IP spoofing prevention via strict reverse-proxy allowlists (`OLLY_PXE_TRUSTED_PROXIES`).
+- **Login Rate Limiting**: Max 5 failed attempts per 300-second window per client IP/username and 15 per client IP across all usernames, applied to both the login form and HTTP Basic requests (`429 Too Many Requests`), with IP spoofing prevention via strict reverse-proxy allowlists (`OLLY_PXE_TRUSTED_PROXIES`). `X-Forwarded-Proto` is likewise only trusted from those proxies.
+- **Sessions**: Cookie sessions re-check the account on every request, so disabling, deleting, demoting or resetting a user's password takes effect immediately; changing your own password signs out your other sessions.
+- **Unauthenticated Write Paths**: Netconsole datagrams, `POST /api/boots/log` and boot-event history are rate limited per client IP and size capped so they cannot flood SQLite or evict real history.
+- **Content Security Policy**: No inline scripts or event-handler attributes; the UI script is served from `/ui/app.js` and the policy uses `script-src 'self'`.
 - **Bootstrap Deactivation**: Setting up the first persistent administrator disables default `.env` bootstrap credentials.
 - **CSRF Defense**: Mutation requests originating from browsers require valid CSRF tokens.
 - **Payload Bounds**: Strict request body length enforcement on all mutation endpoints to prevent memory exhaustion attacks.
 - **Filesystem Isolation**: File names are checked against strict regex allowlists. Archive unpacking rejects path traversal components (`..`) and absolute symlinks.
-- **SSRF Hardening**: URL fetch endpoints deny private, loopback, multicast, and cloud metadata addresses (with strict redirect validation).
+- **SSRF Hardening**: URL fetch endpoints deny private, loopback, link-local, multicast, and cloud metadata addresses, validate redirects, and re-check the resolved address at connection time (no DNS-rebinding window). Set `OLLY_PXE_FETCH_ALLOW_PRIVATE=1` to permit private LAN mirrors.
+- **Container Hardening**: The pxe service drops all capabilities except `DAC_OVERRIDE`/`FOWNER`, runs with a read-only root filesystem, and the base image is pinned by digest. `assets/SHA256SUMS` records the committed `grub.efi` checksum (verified in CI).
 - **Public Boot Endpoints**: PXE firmware endpoints (`/boot.ipxe`, `/isos/*`, `/bootfiles/*`) are public by design, as PXE firmware does not support authentication headers. Boot attempts are recorded in SQLite `boot_events` for auditability.
 
 ---
@@ -346,16 +355,37 @@ Run the test suite:
 python3 -m unittest discover -s tests -v
 ```
 
+The suite has four layers: unit/API tests, simulated PXE chains for legacy BIOS and UEFI, harness-logic tests, and opt-in **real-VM boot tests** (`tests/test_vm_boot.py`, enabled with `OLLY_PXE_VM_TESTS=1`). See [tests/README.md](tests/README.md) for how to run each layer, the VM prerequisites and troubleshooting. Contributor and agent rules for tests are in [tests/AGENTS.md](tests/AGENTS.md).
+
+### PXE Chain Tests (no hardware needed)
+
+`tests/test_boot_chain.py` runs a real OllyPXE server against a fixture library with one profile per boot adapter, and walks the chain with a small iPXE interpreter (`tests/ipxe_sim.py`) once as a **legacy BIOS** client (`${platform}` = `pcbios`) and once as a **UEFI** client (`efi`). A boot only passes if nothing 404s and the client reaches a hand-off (kernel, wimboot, SAN-booted ISO or EFI application) with the arguments its installer needs: the CIFS share names, `BOOTIF` expansion, `console --reset` before `boot`, hooks, the ISO as initrd, WinPE share mapping, and so on. It also covers the menu hotkeys, display modes, firmware-specific local boot (`0x80` vs `0`), and checks that the Samba, dnsmasq, Docker and iPXE build files agree with the server.
+
+This proves the served chain is complete for both firmware types; it cannot prove an installer then reaches its UI, which is what the hardware run below is for.
+
 ### Automated Hypervisor Boot Testing
 
-OllyPXE includes an automated VM boot testing script that starts a Proxmox VM, monitors the boot sequence via QEMU monitor screendumps, and verifies milestones with Tesseract OCR:
+`scripts/test_vm129_distros.py` boots each installer on Proxmox VMs of **both firmware types** (the firmware is read from each VM's `qm config`; VM 129 and 131 are OVMF/UEFI and VM 132 is SeaBIOS/legacy BIOS; see [tests/README.md](tests/README.md#access-and-where-to-run-them)). A target passes only when the screen (Tesseract OCR) shows the installer **and** the server's `/api/boots` shows the client pulled the chain. The run exits non-zero if any target fails.
 
 ```bash
-# Test all verified distributions on VM 131
-python3 scripts/test_vm129_distros.py --vmid 131
+# Check SSH, VMs, deployed profiles, TFTP first-stage binaries and /healthz without booting anything
+python3 scripts/test_vm129_distros.py --dry-run
 
-# Test a single profile
+# Test every installer on both VMs (set OLLY_PXE_PASSWORD to enable the server-side milestone check)
+python3 scripts/test_vm129_distros.py
+
+# One firmware / one VM / one profile
+python3 scripts/test_vm129_distros.py --firmware bios
 python3 scripts/test_vm129_distros.py --vmid 131 --slug cachyos-desktop-linux-260809
+```
+
+UEFI-only entries (the CachyOS archiso loopback chains `grub.efi`) are reported as `SKIP` on BIOS.
+
+The same checks are available as a unittest module, one test per VM and installer, so single cases can be selected with `-k`:
+
+```bash
+OLLY_PXE_VM_TESTS=1 python3 -m unittest tests.test_vm_boot -v
+OLLY_PXE_VM_TESTS=1 python3 -m unittest tests.test_vm_boot -k first_stage -v   # only check each firmware reaches the iPXE menu
 ```
 
 ### Security & Quality Scanning

@@ -7,3 +7,6 @@ build/
 users.sqlite3
 users.sqlite3-shm
 users.sqlite3-wal
+.DS_Store
+.ruff_cache/
+.pytest_cache/

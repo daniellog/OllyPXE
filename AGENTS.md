@@ -53,7 +53,10 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 
 ### 5. Reverse Proxy Trust & Security Guardrails
 - **Client IP Resolution**: Rate limiting and logging use `client_ip(handler)`. `X-Forwarded-For` is only honored if `handler.client_address[0]` matches `OLLY_PXE_TRUSTED_PROXIES` (default: `192.0.2.3` NPMplus). Unmatched requests fall back to direct socket IP, and only the rightmost hop is parsed.
-- **Login Rate Limiting**: Enforces max 5 failed attempts per 300-second sliding window (`LOGIN_RATE_LIMIT_MAX = 5`, `LOGIN_RATE_LIMIT_WINDOW = 300`). Rate-limited clients receive HTTP `429 Too Many Requests`.
+- **Login Rate Limiting**: Enforces max 5 failed attempts per 300-second sliding window per (IP, username) (`LOGIN_RATE_LIMIT_MAX = 5`, `LOGIN_RATE_LIMIT_WINDOW = 300`) and `LOGIN_IP_RATE_LIMIT_MAX = 15` per IP across usernames. Applies to `/login` and HTTP Basic (`auth_locked()` / `record_auth_failure()` in `db.py`). Rate-limited clients receive HTTP `429 Too Many Requests`.
+- **Sessions**: `session()` re-validates the user via `current_user()` on every request; call `invalidate_sessions(username)` whenever an account's password, enabled state or role changes.
+- **No Inline JS**: The CSP forbids inline scripts/handlers. Use `data-click`/`data-submit`/`data-input`/`data-change` (+ `data-args` JSON) and register the function in `ACTIONS` in `app.js`.
+- **Tests**: Tests import `tests/pxe_compat.py` (flat test-only namespace; assignments propagate to every `ollypxe` module). Production code must never reference it.
 - **Payload Caps**: All mutable endpoints must use `body_length(handler, cap=...)` to guard against unbounded payloads (default 64 KB for JSON/forms, 16 MB for driver uploads).
 - **Boot Milestones**: PXE boot chain events (`boot.ipxe`, kernel/initrd fetch, sanboot) are tracked via `record_boot()` in SQLite `boot_events` and exposed to authenticated users at `/api/boots`.
 
@@ -67,7 +70,8 @@ Autonomous engineering guidelines for HomeLAN AI subagents and operators maintai
 ## Automated PXE Boot Verification
 
 HomeLAN provides dedicated Proxmox test VMs on `python.example.lan` (`192.0.2.23`):
-- **VM 129 (`pxe-test`)**: Standard test VM.
+- **VM 129 (`pxe-test`)**: Standard test VM (OVMF/UEFI, 8 GB RAM, net boot first).
+- **VM 132 (`pxe-test-bios`)**: Legacy BIOS (SeaBIOS, i440fx, `vga: std`, 8 GB RAM, 20 GB disk, net boot first). The only legacy-BIOS hardware coverage; UEFI-only targets (CachyOS archiso loopback) are skipped on it.
 - **VM 131 (`legion-s7-16arha7`)**: UEFI/OVMF, TPM 2.0 reference test VM.
 
 ### Automated Test Harness
@@ -75,15 +79,33 @@ HomeLAN provides dedicated Proxmox test VMs on `python.example.lan` (`192.0.2.23
 The automated test runner `/opt/OllyPXE/scripts/test_vm129_distros.py` isolates a single target profile in `/var/lib/olly-pxe/profiles.json` on `192.0.2.53`, starts the VM, polls screendumps from `qm monitor`, and validates successful boot via OCR:
 
 ```bash
-# Test all verified distributions on VM 131
+# Test all verified distributions on every VM in DEFAULT_VMIDS (firmware read from `qm config`; 129 and 131 are UEFI, 132 is legacy BIOS); exits non-zero on any FAIL
+python3 /opt/OllyPXE/scripts/test_vm129_distros.py
+
+# Only one firmware type, or one VM
+python3 /opt/OllyPXE/scripts/test_vm129_distros.py --firmware bios
 python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131
 
 # Test a single distribution profile
 python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131 --slug cachyos-desktop-linux-260809
 
-# Dry-run validation (checks SSH connectivity and JSON without touching VM)
+# Dry-run validation (SSH, VM firmware, deployed profiles, TFTP undionly.kpxe/ipxe.efi, /healthz; touches no VM)
 python3 /opt/OllyPXE/scripts/test_vm129_distros.py --vmid 131 --dry-run
 ```
+
+A target passes only when OCR shows the installer **and** `/api/boots` shows `ipxe-menu`, `select` and a transfer for the run (export `OLLY_PXE_PASSWORD` for the milestone check; without it the result is OCR-only and marked `n/a`). Add new installer families to `TARGETS` and to `PROFILES` in `tests/test_boot_chain.py`.
+
+### Test Instructions
+
+Test layout, the VM test environment variables and troubleshooting are in `tests/README.md`; the rules agents must follow when adding or changing tests (which tests each kind of change needs, isolation, when VM tests may be run) are in `tests/AGENTS.md`. Read it before touching tests. VM tests are opt-in (`OLLY_PXE_VM_TESTS=1`) and reboot VMs while rewriting production `profiles.json`: only run them when asked, after `--dry-run`.
+
+```bash
+OLLY_PXE_VM_TESTS=1 python3 -m unittest tests.test_vm_boot -v   # real VMs, both firmware types
+```
+
+### Hermetic Chain Tests
+
+`tests/test_boot_chain.py` + `tests/ipxe_sim.py` replay the iPXE chain for `pcbios` and `efi` against a real server. Any change to `adapters.py`, `menu.py` or boot routes must keep them green; a new boot adapter needs a fixture profile there. They cannot replace the VM run, they catch missing files, wrong URLs/arguments and firmware-specific mistakes without hardware.
 
 ### Manual Testing Procedure
 
