@@ -36,6 +36,8 @@ CONFIRM_SECONDS = 180.0     # how long a readable screen gets to confirm the gue
 SCREENSHOT_SECONDS = 4.0
 OCR_SECONDS = 10.0
 DEFAULT_TIMEOUT = 600
+MAX_RUNTIME = 4 * 3600      # an interactive virtual machine is stopped after this long even if nobody stops it
+FRAME_MIN_INTERVAL = 0.2    # live console frames are rendered at most this often
 MIN_TIMEOUT, MAX_TIMEOUT = 60, 3600
 HISTORY_LIMIT = 30
 EVENT_LIMIT = 400
@@ -69,7 +71,7 @@ def history_file():
 
 
 class BootTest:
-    def __init__(self, profile, provider, firmware, target, memory, cpus, timeout, user):
+    def __init__(self, profile, provider, firmware, target, memory, cpus, timeout, user, interactive=False):
         self.id = uuid.uuid4().hex[:12]
         self.slug = profile['slug']
         self.title = profile.get('title') or profile.get('name') or profile.get('filename') or profile['slug']
@@ -79,6 +81,10 @@ class BootTest:
         self.target = target            # {'type': 'ip'|'next'|'local', 'ips': [...]}
         self.memory, self.cpus, self.timeout = memory, cpus, timeout
         self.user = user
+        self.interactive = interactive
+        self.verdict = None             # interactive runs: the boot check's result, while the machine keeps running
+        self.machine = None             # the provider object, for console input
+        self.frame_at = 0.0
         self.state = 'starting'
         self.message = 'Starting'
         self.created_at = time.time()
@@ -115,7 +121,7 @@ class BootTest:
             'firmware': self.firmware, 'state': self.state, 'message': self.message, 'level': self.level,
             'created_at': self.created_at, 'started_at': self.started_at, 'ended_at': self.ended_at,
             'client_ip': self.claimed_ip, 'user': self.user, 'timeout': self.timeout, 'memory': self.memory,
-            'target': self.target['type'] if self.target else None,
+            'target': self.target['type'] if self.target else None, 'interactive': self.interactive, 'verdict': self.verdict,
             'milestones': self.milestones(), 'has_screen': self.screen is not None,
         }
         if detail:
@@ -133,7 +139,7 @@ def _load():
     try:
         for item in json.loads(history_file().read_text(encoding='utf-8')):
             test = BootTest({'slug': item['slug'], 'title': item['title'], 'kind': item.get('kind', '')}, item['provider'], item['firmware'], None, item.get('memory', 0), 0, item.get('timeout', 0), item.get('user'))
-            test.__dict__.update({k: item.get(k) for k in ('state', 'message', 'level', 'created_at', 'started_at', 'ended_at')}, id=item['id'], claimed_ip=item.get('client_ip'))
+            test.__dict__.update({k: item.get(k) for k in ('state', 'message', 'level', 'created_at', 'started_at', 'ended_at', 'verdict')}, id=item['id'], claimed_ip=item.get('client_ip'), interactive=bool(item.get('interactive')))
             test.events = item.get('events', [])
             test.guest_seen = bool(item.get('guest_seen'))
             test.screen_text = item.get('screen_text', '')
@@ -228,7 +234,7 @@ def _profile(slug):
     return profile
 
 
-def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None, timeout=None, user=None):
+def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None, timeout=None, user=None, interactive=False):
     """Validate a request, create the test and run it in a daemon thread. Raises ValueError with a message safe to show."""
     from ollypxe import vmprovider
 
@@ -238,6 +244,8 @@ def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None,
     provider = vmprovider.make_provider(provider_name)
     if provider is None:
         raise ValueError('Unknown test method')
+    if interactive and not provider.manages_vm:
+        raise ValueError('Only a virtual machine created here can be used interactively')
     if firmware not in ('uefi', 'bios'):
         raise ValueError('Firmware must be uefi or bios')
     ok, reason = provider.available()
@@ -255,12 +263,44 @@ def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None,
     with _LOCK:
         if _active_test():
             raise ValueError('Another boot test is already running; wait for it or cancel it')
-        test = BootTest(profile, provider_name, firmware, target, memory, cpus, timeout, user)
+        test = BootTest(profile, provider_name, firmware, target, memory, cpus, timeout, user, interactive)
         TESTS[test.id] = test
         _ACTIVE = test.id
         _trim()
+    test.machine = provider
     threading.Thread(target=_run, args=(test, provider), name='boottest-' + test.id, daemon=True).start()
     return test
+
+
+# --- the console of an interactive machine ----------------------------------------------------------------------
+
+def _live(test_id):
+    test = TESTS.get(test_id)
+    if not test or not test.interactive or test.state in FINISHED or test.machine is None:
+        raise ValueError('That virtual machine is not running')
+    return test
+
+
+def console_frame(test_id):
+    """The newest screen of a test as PNG bytes, rendered fresh for a running interactive machine."""
+    test = TESTS.get(test_id)
+    if not test:
+        return None
+    if test.interactive and test.state not in FINISHED and test.machine is not None and time.time() - test.frame_at >= FRAME_MIN_INTERVAL:
+        png = test.machine.screenshot(fast=True)
+        with _LOCK:
+            test.frame_at = time.time()
+            if png:
+                test.screen, test.screen_at = png, test.frame_at
+    return test.screen
+
+
+def console_input(test_id, events):
+    _live(test_id).machine.input(events)
+
+
+def console_power(test_id, action):
+    _live(test_id).machine.power(action)
 
 
 def cancel(test_id):
@@ -378,6 +418,13 @@ def _verdict(test, provider, timed_out):
     return None
 
 
+def _end_interactive(test, reason):
+    """An interactive machine ended: the boot check's verdict, if it reached one, is the result."""
+    verdict = test.verdict
+    message = f"{verdict['message']} {reason}" if verdict else reason
+    _finish(test, verdict['state'] if verdict else 'cancelled', message, verdict['level'] if verdict else None)
+
+
 def _run(test, provider):
     try:
         with _LOCK:
@@ -390,10 +437,16 @@ def _run(test, provider):
         last_shot = last_ocr = 0.0
         while True:
             if test.cancel.wait(POLL_SECONDS):
-                _finish(test, 'cancelled', 'Cancelled')
+                if test.interactive:
+                    _end_interactive(test, 'The virtual machine was stopped.')
+                else:
+                    _finish(test, 'cancelled', 'Cancelled')
                 return
             now = time.time()
             if not provider.alive():
+                if test.interactive:
+                    _end_interactive(test, 'The virtual machine shut down.')
+                    return
                 verdict = _verdict(test, provider, timed_out=True) if test.required_done() else None
                 _finish(test, *(verdict or ('failed', 'The virtual machine stopped before the boot finished.', None)))
                 return
@@ -410,7 +463,17 @@ def _run(test, provider):
                             test.screen_text = text
                             if any(w in guest_text(text) for w in expected_words(test)):
                                 test.guest_seen = True
-            verdict = _verdict(test, provider, timed_out=now - test.started_at >= test.timeout)
+            verdict = None if (test.interactive and test.verdict and test.verdict['state'] == 'passed') else _verdict(test, provider, timed_out=now - test.started_at >= test.timeout)
+            if test.interactive:
+                if verdict and (test.verdict is None or verdict[0] == 'passed'):
+                    with _LOCK:
+                        test.verdict = {'state': verdict[0], 'message': verdict[1], 'level': verdict[2]}
+                        test.level = verdict[2]
+                        test.message = verdict[1] + ' The virtual machine is still running.'
+                if now - test.started_at >= MAX_RUNTIME:
+                    _end_interactive(test, 'Stopped after the maximum run time.')
+                    return
+                continue
             if verdict:
                 _finish(test, *verdict)
                 return

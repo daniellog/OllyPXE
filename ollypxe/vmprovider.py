@@ -17,6 +17,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -36,6 +37,63 @@ OVMF_CANDIDATES = [  # (code, vars)
     ('/usr/share/edk2-ovmf/x64/OVMF_CODE.fd', '/usr/share/edk2-ovmf/x64/OVMF_VARS.fd'),
     ('/usr/share/qemu/edk2-x86_64-code.fd', '/usr/share/qemu/edk2-i386-vars.fd'),
 ]
+
+
+# Browser KeyboardEvent.code -> QEMU qcode. Only these are ever sent to QEMU.
+KEYS = {
+    **{f'Key{c.upper()}': c for c in 'abcdefghijklmnopqrstuvwxyz'},
+    **{f'Digit{n}': str(n) for n in range(10)},
+    **{f'F{n}': f'f{n}' for n in range(1, 13)},
+    **{f'Numpad{n}': f'kp_{n}' for n in range(10)},
+    'Enter': 'ret', 'NumpadEnter': 'kp_enter', 'Escape': 'esc', 'Backspace': 'backspace', 'Tab': 'tab', 'Space': 'spc',
+    'ShiftLeft': 'shift', 'ShiftRight': 'shift_r', 'ControlLeft': 'ctrl', 'ControlRight': 'ctrl_r', 'AltLeft': 'alt', 'AltRight': 'alt_r',
+    'MetaLeft': 'meta_l', 'MetaRight': 'meta_r', 'CapsLock': 'caps_lock', 'NumLock': 'num_lock', 'ScrollLock': 'scroll_lock',
+    'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
+    'Delete': 'delete', 'Insert': 'insert', 'Home': 'home', 'End': 'end', 'PageUp': 'pgup', 'PageDown': 'pgdn',
+    'Minus': 'minus', 'Equal': 'equal', 'BracketLeft': 'bracket_left', 'BracketRight': 'bracket_right', 'Backslash': 'backslash',
+    'Semicolon': 'semicolon', 'Quote': 'apostrophe', 'Backquote': 'grave_accent', 'Comma': 'comma', 'Period': 'dot', 'Slash': 'slash',
+    'NumpadAdd': 'kp_add', 'NumpadSubtract': 'kp_subtract', 'NumpadMultiply': 'kp_multiply', 'NumpadDivide': 'kp_divide', 'NumpadDecimal': 'kp_decimal',
+    'ContextMenu': 'menu', 'PrintScreen': 'print', 'Pause': 'pause',
+}
+BUTTONS = {'left': 'left', 'middle': 'middle', 'right': 'right'}
+INPUT_EVENT_LIMIT = 64
+POINTER_RANGE = 0x7FFF
+
+
+def qmp_input_events(events):
+    """Translate console events from the browser into QMP input-send-event entries; raises ValueError on anything unknown."""
+    if not isinstance(events, list) or len(events) > INPUT_EVENT_LIMIT:
+        raise ValueError(f'Send at most {INPUT_EVENT_LIMIT} input events at a time')
+    out = []
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError('Bad input event')
+        kind = event.get('t')
+        if kind == 'key':
+            qcode = KEYS.get(event.get('code'))
+            if qcode is None:
+                continue  # a key we do not map (media keys, IME): ignore rather than fail the batch
+            out.append({'type': 'key', 'data': {'down': bool(event.get('down')), 'key': {'type': 'qcode', 'data': qcode}}})
+        elif kind == 'move':
+            for axis in ('x', 'y'):
+                value = event.get(axis)
+                if not isinstance(value, (int, float)) or isinstance(value, bool):
+                    raise ValueError('Pointer position must be numbers between 0 and 1')
+                out.append({'type': 'abs', 'data': {'axis': axis, 'value': int(max(0.0, min(1.0, float(value))) * POINTER_RANGE)}})
+        elif kind == 'button':
+            button = BUTTONS.get(event.get('button'))
+            if button is None:
+                raise ValueError('Unknown mouse button')
+            out.append({'type': 'btn', 'data': {'down': bool(event.get('down')), 'button': button}})
+        elif kind == 'wheel':
+            direction = event.get('dir')
+            if direction not in ('up', 'down'):
+                raise ValueError('Wheel direction must be up or down')
+            for down in (True, False):
+                out.append({'type': 'btn', 'data': {'down': down, 'button': 'wheel-' + direction}})
+        else:
+            raise ValueError('Unknown input event')
+    return out
 
 
 def default_memory(profile):
@@ -64,7 +122,7 @@ def local_addresses():
     return found
 
 
-def ppm_to_png(data):
+def ppm_to_png(data, level=6):
     """Convert QEMU's binary PPM (P6) screendump to a PNG (standard library only)."""
     fields, index = [], 0
     while len(fields) < 4 and index < len(data):
@@ -91,7 +149,7 @@ def ppm_to_png(data):
     def chunk(kind, body):
         return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xFFFFFFFF)
 
-    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b'')
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, level)) + chunk(b'IEND', b'')
 
 
 class Manual:
@@ -112,11 +170,17 @@ class Manual:
     def alive(self):
         return True
 
-    def screenshot(self):
+    def screenshot(self, fast=False):
         return None
 
     def stop(self):
         pass
+
+    def input(self, events):
+        raise ValueError('A machine you power on yourself has no console here')
+
+    def power(self, action):
+        raise ValueError('A machine you power on yourself has no console here')
 
     def describe(self):
         return {'name': self.name, 'label': 'A machine I will power on', 'available': True, 'reason': '', 'screenshots': False}
@@ -132,6 +196,7 @@ class LocalQemu:
         self.work = None
         self.qmp = None
         self.log_path = None
+        self.lock = threading.Lock()  # one QMP conversation at a time (engine, screenshots and console input share it)
 
     @staticmethod
     def binary():
@@ -175,12 +240,19 @@ class LocalQemu:
         nic = 'e1000e' if test.kind == 'windows' else 'virtio-net-pci'
         command = [
             self.binary(), '-accel', self.accel(), '-cpu', 'max', '-m', str(test.memory), '-smp', str(test.cpus),
-            '-display', 'none', '-vga', 'std', '-no-reboot', '-boot', 'order=n', '-name', 'olly-pxe-test',
+            '-display', 'none', '-vga', 'std', '-name', 'olly-pxe-test',
             '-qmp', f'unix:{sock_dir / "qmp.sock"},server,nowait',
             '-netdev', f'user,id=n0,tftp={tftp_dir},bootfile={first_stage}',
             '-device', f'{nic},netdev=n0,mac=52:54:00:12:34:56',
             '-drive', f'if=none,id=d0,file={sock_dir / "disk.raw"},format=raw', '-device', 'ahci,id=ahci', '-device', 'ide-hd,drive=d0,bus=ahci.0',
         ]
+        # An interactive machine tries its disk first so an installed system boots after the installer reboots; a blank
+        # disk falls through to the network. A plain test only ever boots from the network, once.
+        interactive = getattr(test, 'interactive', False)
+        command += ['-boot', 'order=cn' if interactive else 'order=n']
+        if not interactive:
+            command.append('-no-reboot')
+        command += ['-device', 'qemu-xhci', '-device', 'usb-tablet']  # absolute pointer: the console mouse lines up with the guest's
         if test.firmware == 'uefi':
             firmware = self.ovmf()
             if not firmware:
@@ -225,6 +297,10 @@ class LocalQemu:
         return self.process is not None and self.process.poll() is None
 
     def _qmp(self, command, **arguments):
+        with self.lock:
+            return self._qmp_locked(command, **arguments)
+
+    def _qmp_locked(self, command, **arguments):
         if self.qmp is None:
             sock = socket.socket(socket.AF_UNIX)
             sock.settimeout(5)
@@ -242,7 +318,8 @@ class LocalQemu:
             if 'return' in reply or 'error' in reply:
                 return reply
 
-    def screenshot(self):
+    def screenshot(self, fast=False):
+        """The screen as a PNG. `fast` trades file size for speed (live console frames)."""
         if not self.alive():
             return None
         target = self.work / 'screen.ppm'
@@ -250,10 +327,30 @@ class LocalQemu:
             reply = self._qmp('screendump', filename=str(target))
             if 'error' in reply:
                 return None
-            return ppm_to_png(target.read_bytes())
+            return ppm_to_png(target.read_bytes(), 1 if fast else 6)
         except (OSError, ValueError):
             self.qmp = None
             return None
+
+    def input(self, events):
+        if not self.alive():
+            raise ValueError('The virtual machine is not running')
+        translated = qmp_input_events(events)
+        if translated:
+            reply = self._qmp('input-send-event', events=translated)
+            if 'error' in reply:
+                raise ValueError('The virtual machine rejected that input')
+
+    def power(self, action):
+        if not self.alive():
+            raise ValueError('The virtual machine is not running')
+        if action == 'ctrl-alt-del':
+            keys = [('ctrl', True), ('alt', True), ('delete', True), ('delete', False), ('alt', False), ('ctrl', False)]
+            self._qmp('input-send-event', events=[{'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': key}}} for key, down in keys])
+        elif action == 'reset':
+            self._qmp('system_reset')
+        else:
+            raise ValueError('Unknown power action')
 
     def stop(self):
         if self.qmp:

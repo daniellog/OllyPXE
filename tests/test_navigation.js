@@ -27,7 +27,7 @@ function setup(hash) {
     function element(id) {
         return {id, textContent: '', dataset: {}, attrs: {}, files: [],
             classList: {active: false, toggle(name, value) {this[name] = value;}},
-            setAttribute(k, v) {this.attrs[k] = v;}, removeAttribute(k) {delete this.attrs[k];}};
+            setAttribute(k, v) {this.attrs[k] = v;}, removeAttribute(k) {delete this.attrs[k];}, addEventListener() {}};
     }
     for (const m of html.matchAll(/\bid=([\w-]+)/g)) elements[m[1]] = element(m[1]);
     const pages = [...html.matchAll(/<section id=(\w+) class="page/g)].map(m => elements[m[1]]);

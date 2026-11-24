@@ -53,6 +53,27 @@ class FakeProvider:
         self.stopped = True
 
 
+class FakeVm(FakeProvider):
+    """A machine this server owns: it has a screen and a keyboard."""
+    name = 'qemu'
+    manages_vm = True
+    screenshots = True
+
+    def __init__(self):
+        super().__init__()
+        self.inputs, self.powers, self.frames = [], [], 0
+
+    def screenshot(self, fast=False):
+        self.frames += 1
+        return b'\x89PNG frame %d' % self.frames
+
+    def input(self, events):
+        self.inputs.append(events)
+
+    def power(self, action):
+        self.powers.append(action)
+
+
 class BootTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -74,7 +95,8 @@ class BootTestCase(unittest.TestCase):
         boottest._LOADED = True
         self.addCleanup(self.reset)
         self.fake = FakeProvider()
-        make = mock.patch.object(vmprovider, 'make_provider', side_effect=lambda name: self.fake if name == 'manual' else None)
+        self.vm = FakeVm()
+        make = mock.patch.object(vmprovider, 'make_provider', side_effect=lambda name: {'manual': self.fake, 'qemu': self.vm}.get(name))
         make.start()
         self.addCleanup(make.stop)
 
@@ -264,6 +286,99 @@ class StartValidationTests(BootTestCase):
         self.assertEqual((again.state, again.slug), ('cancelled', 'ubuntu'))
 
 
+class InteractiveMachineTests(BootTestCase):
+    LOCAL = '127.0.0.1'
+
+    def run_vm(self, **kwargs):
+        test = boottest.start('ubuntu', 'qemu', 'uefi', interactive=True, **kwargs)
+        self.wait_for(lambda: test.state == 'waiting')
+        return test
+
+    def test_the_machine_keeps_running_after_the_boot_check_passes(self):
+        test = self.run_vm()
+        self.client(self.LOCAL, ('select', 'Ubuntu', 'Profile'), ('transfer', 'ubuntu', 'kernel/vmlinuz'))
+        self.wait_for(lambda: test.verdict is not None)
+        self.assertEqual(test.verdict['state'], 'passed')
+        time.sleep(0.3)
+        self.assertEqual(test.state, 'running', 'the user may still want to use it')
+        self.assertFalse(self.vm.stopped)
+        self.assertIn('still running', test.message)
+        boottest.cancel(test.id)
+        self.wait_for(lambda: test.state == 'passed' and self.vm.stopped)
+        self.assertIn('stopped', test.message)
+
+    def test_a_stuck_boot_is_reported_but_does_not_stop_the_machine(self):
+        with mock.patch.object(boottest, 'MIN_TIMEOUT', 0):
+            test = boottest.start('ubuntu', 'qemu', 'uefi', interactive=True, timeout=1)
+        self.wait_for(lambda: test.verdict is not None, 6)
+        self.assertEqual(test.verdict['state'], 'failed')
+        self.assertFalse(self.vm.stopped, 'the user may be watching the stuck boot on the console')
+        boottest.cancel(test.id)
+        self.wait_for(lambda: test.state == 'failed' and self.vm.stopped)
+
+    def test_a_late_success_replaces_an_earlier_timeout(self):
+        with mock.patch.object(boottest, 'MIN_TIMEOUT', 0):
+            test = boottest.start('ubuntu', 'qemu', 'bios', interactive=True, timeout=1)
+        self.wait_for(lambda: test.verdict is not None and test.verdict['state'] == 'failed', 6)
+        self.client(self.LOCAL, ('select', 'Ubuntu', 'Profile'), ('transfer', 'ubuntu', 'kernel/vmlinuz'))
+        self.wait_for(lambda: test.verdict['state'] == 'passed')
+
+    def test_a_machine_that_shuts_itself_down_ends_the_run(self):
+        test = self.run_vm()
+        self.vm.alive = lambda: False
+        self.wait_for(lambda: test.state in boottest.FINISHED)
+        self.assertEqual(test.state, 'cancelled')
+        self.assertIn('shut down', test.message)
+
+    def test_console_input_and_power_reach_only_a_running_interactive_machine(self):
+        test = self.run_vm()
+        boottest.console_input(test.id, [{'t': 'key', 'code': 'KeyA', 'down': True}])
+        boottest.console_power(test.id, 'reset')
+        self.assertEqual((self.vm.inputs, self.vm.powers), ([[{'t': 'key', 'code': 'KeyA', 'down': True}]], ['reset']))
+        frame = boottest.console_frame(test.id)
+        self.assertTrue(frame.startswith(b'\x89PNG'))
+        boottest.cancel(test.id)
+        self.wait_for(lambda: test.state in boottest.FINISHED)
+        with self.assertRaisesRegex(ValueError, 'not running'):
+            boottest.console_input(test.id, [])
+        plain = boottest.start('ubuntu', 'manual', 'uefi', client_ip=LAN)
+        with self.assertRaisesRegex(ValueError, 'not running'):
+            boottest.console_power(plain.id, 'reset')
+
+    def test_only_a_machine_created_here_can_be_interactive(self):
+        with self.assertRaisesRegex(ValueError, 'created here'):
+            boottest.start('ubuntu', 'manual', 'uefi', interactive=True)
+
+
+class ConsoleInputTests(unittest.TestCase):
+    def test_keys_pointer_buttons_and_wheel_become_qmp_events(self):
+        events = vmprovider.qmp_input_events([
+            {'t': 'key', 'code': 'KeyA', 'down': True}, {'t': 'key', 'code': 'Enter', 'down': False},
+            {'t': 'move', 'x': 0.5, 'y': 1}, {'t': 'button', 'button': 'left', 'down': True}, {'t': 'wheel', 'dir': 'up'},
+        ])
+        self.assertEqual(events[0], {'type': 'key', 'data': {'down': True, 'key': {'type': 'qcode', 'data': 'a'}}})
+        self.assertEqual(events[1]['data']['key']['data'], 'ret')
+        self.assertEqual([e['data'] for e in events[2:4]], [{'axis': 'x', 'value': 16383}, {'axis': 'y', 'value': 32767}])
+        self.assertEqual(events[4], {'type': 'btn', 'data': {'down': True, 'button': 'left'}})
+        self.assertEqual([e['data']['button'] for e in events[5:]], ['wheel-up', 'wheel-up'])
+
+    def test_the_pointer_is_clamped_to_the_screen(self):
+        events = vmprovider.qmp_input_events([{'t': 'move', 'x': -4, 'y': 99}])
+        self.assertEqual([e['data']['value'] for e in events], [0, 32767])
+
+    def test_only_known_keys_and_well_formed_events_are_forwarded(self):
+        self.assertEqual(vmprovider.qmp_input_events([{'t': 'key', 'code': 'MediaPlayPause', 'down': True}]), [], 'unmapped keys are dropped')
+        for bad in ([{'t': 'exec', 'cmd': 'x'}], [{'t': 'button', 'button': 'back', 'down': True}], [{'t': 'wheel', 'dir': 'left'}], [{'t': 'move', 'x': 'a', 'y': 0}], ['key'], 'KeyA', [{'t': 'move', 'x': True, 'y': 0}]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                vmprovider.qmp_input_events(bad)
+        with self.assertRaises(ValueError):
+            vmprovider.qmp_input_events([{'t': 'key', 'code': 'KeyA', 'down': True}] * (vmprovider.INPUT_EVENT_LIMIT + 1))
+
+    def test_every_mapped_key_is_a_real_qemu_qcode_shape(self):
+        for code, qcode in vmprovider.KEYS.items():
+            self.assertRegex(qcode, r'^[a-z0-9_]+$', code)
+
+
 class QemuProviderTests(unittest.TestCase):
     def test_command_never_uses_a_shell_and_boots_from_the_network(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -292,6 +407,24 @@ class QemuProviderTests(unittest.TestCase):
         self.assertEqual(uefi[uefi.index('-m') + 1], '4096')
         self.assertIn('order=n', bios)
         self.assertEqual(bios[bios.index('-display') + 1], 'none')
+
+    def test_an_interactive_machine_boots_from_disk_first_and_may_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tftp = Path(tmp) / 'tftp'
+            tftp.mkdir()
+            (tftp / 'undionly.kpxe').write_bytes(b'x')
+            provider = vmprovider.LocalQemu()
+            provider.work = Path(tmp)
+            plain = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 2, 'interactive': False})()
+            live = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 2, 'interactive': True})()
+            with mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu'):
+                one_shot, interactive = provider.command(plain, tftp), provider.command(live, tftp)
+        self.assertIn('order=n', one_shot)
+        self.assertIn('-no-reboot', one_shot)
+        self.assertIn('order=cn', interactive, 'after an install the machine must boot what it installed')
+        self.assertNotIn('-no-reboot', interactive)
+        for command in (one_shot, interactive):
+            self.assertIn('usb-tablet', command, 'an absolute pointer keeps the console mouse aligned')
 
     def test_missing_first_stage_file_is_explained(self):
         provider = vmprovider.LocalQemu()
@@ -377,6 +510,27 @@ class ApiTests(BootTestCase):
         with mock.patch.object(pxe.App, 'client_ip', LAN, create=True):
             status, _, body = self.request('/boot.ipxe', user=None)
         self.assertEqual(body, b'#!ipxe\nchain http://192.0.2.10:16001/boot/ubuntu.ipxe || exit\n')
+
+    def test_the_console_over_http(self):
+        status, _, body = self.request('/api/boot-tests', 'POST', {'slug': 'ubuntu', 'provider': 'qemu', 'firmware': 'uefi', 'interactive': True})
+        self.assertEqual(status, 202, body)
+        test_id = json.loads(body)['id']
+        self.wait_for(lambda: boottest.get(test_id).state == 'waiting')
+        self.assertTrue(json.loads(body)['interactive'])
+        status, headers, png = self.request(f'/api/boot-tests/{test_id}/screen.png')
+        self.assertEqual((status, headers['Content-Type'], png[:4]), (200, 'image/png', b'\x89PNG'))
+        events = [{'t': 'key', 'code': 'KeyA', 'down': True}]
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/input', 'POST', {'events': events})[0], 200)
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/power', 'POST', {'action': 'ctrl-alt-del'})[0], 200)
+        self.assertEqual((self.vm.inputs, self.vm.powers), ([events], ['ctrl-alt-del']))
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/input', 'POST', {'events': [{'t': 'bogus'}]}.copy())[0], 200, 'the fake machine accepts anything; validation is the provider\'s')
+        operator = dict(user='operator', password='operator-password-1')
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/input', 'POST', {'events': events}, **operator)[0], 403)
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/power', 'POST', {'action': 'reset'}, **operator)[0], 403)
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/input', 'POST', {'events': events}, user=None)[0], 401)
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/cancel', 'POST')[0], 202)
+        self.wait_for(lambda: boottest.get(test_id).state in boottest.FINISHED)
+        self.assertEqual(self.request(f'/api/boot-tests/{test_id}/input', 'POST', {'events': events})[0], 400, 'a stopped machine takes no input')
 
     def test_ids_and_paths_are_validated(self):
         for path in ('/api/boot-tests/../users', '/api/boot-tests/zzzzzzzzzzzz', '/api/boot-tests/0123456789ab/other', '/api/boot-tests/0123456789ab'):

@@ -646,8 +646,7 @@ class App(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         if rest == 'screen.png':
-            with LOCK:
-                png = test.screen
+            png = boottest.console_frame(test_id)
             if not png:
                 self.send_error(404)
                 return
@@ -669,10 +668,24 @@ class App(BaseHTTPRequestHandler):
             test = boottest.start(
                 str(body.get('slug', '')), str(body.get('provider', '')), str(body.get('firmware', '')), client_ip=body.get('client_ip') or None,
                 memory=body.get('memory'), cpus=body.get('cpus'), timeout=body.get('timeout'), user=self.user['username'],
+                interactive=bool(body.get('interactive')),
             )
             event('Boot test started', f'{test.title} ({test.provider}, {test.firmware})')
             self.reply_json(202, test.summary())
         except (ValueError, KeyError) as exc:
+            self.reply_error_json(exc)
+
+    def post_boot_test_console(self, test_id, action):
+        try:
+            body = self.json_body(8192)
+            if body is None:
+                return
+            if action == 'input':
+                boottest.console_input(test_id, body.get('events'))
+            else:
+                boottest.console_power(test_id, str(body.get('action', '')))
+            self.reply_json(200, {'ok': True})
+        except ValueError as exc:
             self.reply_error_json(exc)
 
     def post_boot_test_cancel(self, test_id):
@@ -757,6 +770,10 @@ class App(BaseHTTPRequestHandler):
         match = re.fullmatch(r'/api/boot-tests/([0-9a-f]{12})/cancel', path)
         if match:
             self.post_boot_test_cancel(match.group(1))
+            return
+        match = re.fullmatch(r'/api/boot-tests/([0-9a-f]{12})/(input|power)', path)
+        if match:
+            self.post_boot_test_console(*match.groups())
             return
         match = re.fullmatch(r'/api/drivers/([A-Za-z0-9._-]{1,200})/delete', path)
         if match:
