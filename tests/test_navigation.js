@@ -32,7 +32,7 @@ function setup(hash) {
     for (const m of html.matchAll(/\bid=([\w-]+)/g)) elements[m[1]] = element(m[1]);
     const pages = [...html.matchAll(/<section id=(\w+) class="page/g)].map(m => elements[m[1]]);
     const buttons = [...html.matchAll(/<button data-page=(\w+)/g)].map(m => Object.assign(element(''), {dataset: {page: m[1]}}));
-    const logs = [element(''), element('')], listeners = {}, timers = new Map();
+    const logs = [element(''), element('')], listeners = {}, timers = new Map(), requested = [];
     let timer = 0, reloads = 0, response = {ok: true, json: async () => ({tasks: {}, server: {service: 'active', isos: 2, library_size: 3 * 1024 ** 3, profiles: 1, uptime: 7200, logs: 'ok'}})};
     const entries = [hash]; let index = 0;
     const location = {get hash() {return entries[index];}, set hash(v) {entries.splice(++index); entries[index] = '#' + v.replace(/^#/, '');}, reload() {reloads++;}};
@@ -41,12 +41,12 @@ function setup(hash) {
         window: {addEventListener: (n, f) => listeners[n] = f, sessionStorage}, AbortSignal, confirm: () => true, prompt: () => null,
         sessionStorage,
         status: '', upload: elements.upload,
-        fetch: async () => {if(response instanceof Error) throw response; return response;},
+        fetch: async (url) => {requested.push(String(url)); if(response instanceof Error) throw response; return response;},
         setTimeout: (f, delay) => {timers.set(++timer, {f, delay}); return timer;}, clearTimeout: id => timers.delete(id),
         XMLHttpRequest: function() {context.xhr = this; this.upload = {}; this.open = () => {}; this.send = () => {};}});
     context.librarySize = elements.librarySize;
     vm.runInContext(script, context);
-    return {context, listeners, elements, pages, buttons, history, location, timers, sessionStorage, response(v) {response = v;}, get reloads() {return reloads;}};
+    return {context, listeners, elements, pages, buttons, history, location, timers, sessionStorage, requested, response(v) {response = v;}, get reloads() {return reloads;}};
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
@@ -55,6 +55,11 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(app.pages.filter(p => p.classList.active).map(p => p.id), [page]);
         assert.equal(app.buttons.find(b => b.classList.active).dataset.page, page);
         assert.equal(app.buttons.find(b => b.classList.active).attrs['aria-current'], 'page');
+    }
+    // Pages that show server data must load it when they are opened (a page whose loader is never called is blank).
+    for (const [page, url] of [['network', '/api/diagnostics'], ['boottests', '/api/boot-tests'], ['boots', '/api/boots']]) {
+        const app = setup('#' + page); await flush();
+        assert(app.requested.some(u => u.startsWith(url)), `opening #${page} must request ${url}; requested: ${app.requested}`);
     }
     const delegated = setup('#status'); await flush();
     const clicked = {dataset: {click: 'showPage', args: '["upload"]'}};
