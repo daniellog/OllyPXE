@@ -7,7 +7,7 @@ async function loadBootTests(){try{const r=await fetch('/api/boot-tests',{signal
  if(!btFilled){btFilled=true;j.profiles.forEach(p=>{const o=document.createElement('option');o.value=p.slug;o.textContent=p.title;slug.appendChild(o)});if(qemu.available&&qemu.uefi===false){fw.querySelector('option[value=uefi]').disabled=true;fw.value='bios'}btApplyLimits()}
  run.disabled=!qemu.available||!j.profiles.length;
  const notes=document.getElementById('btNotes');notes.replaceChildren();
- if(!qemu.available)notes.appendChild(btText('p','Virtual machines are not available on this server: '+qemu.reason+' See docs/boot-tests.md.','check-bad'));
+ if(!qemu.available)notes.appendChild(btText('p','Virtual machines are not available on this server: '+qemu.reason+' See docs/test-iso.md.','check-bad'));
  (qemu.notes||[]).forEach(n=>notes.appendChild(btText('div',n)));
  if(!j.profiles.length)notes.appendChild(btText('div','No ISOs are deployed yet. Deploy one from the ISO library first.'));
  const rows=document.getElementById('btRows');rows.replaceChildren();
