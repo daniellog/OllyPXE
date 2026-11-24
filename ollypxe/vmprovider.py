@@ -349,8 +349,8 @@ class LocalQemu:
 
     @staticmethod
     def scratch_root():
-        """Where machine disks live: the data volume, because /tmp is a small tmpfs in the hardened container."""
-        root = tasks.ROOT / 'vmtest'
+        """Where machine disks live: OLLY_PXE_VM_DIR, else the data folder (never /tmp, a small tmpfs in the hardened container)."""
+        root = Path(os.environ.get('OLLY_PXE_VM_DIR') or tasks.ROOT / 'vmtest')
         root.mkdir(parents=True, exist_ok=True)
         os.chmod(root, 0o711)  # noqa: S103  # the sandbox user may enter its own folder below but cannot list this one
         cutoff = time.time() - 24 * 3600
@@ -375,7 +375,11 @@ class LocalQemu:
         self.preflight(test, root)
         self.work = Path(tempfile.mkdtemp(prefix='olly-pxe-vmtest-', dir=root))
         os.chmod(self.work, 0o700)
-        self.own(self.work)
+        try:
+            self.own(self.work)
+        except PermissionError as exc:
+            raise ValueError(f'This server may not hand files to the unprivileged user the machine runs as ({exc.strerror}). '
+                             'The data folder is probably on a network or shared mount: set OLLY_PXE_VM_DIR to a folder on local storage (a Docker volume).') from exc
         with open(self.work / 'disk.raw', 'wb') as disk:
             disk.truncate(test.disk_gb * GIB)
         self.own(self.work / 'disk.raw')

@@ -1,6 +1,7 @@
 import base64
 import http.client
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -404,6 +405,15 @@ class SandboxTests(unittest.TestCase):
         self.assertTrue(forwards[1].startswith(f'guestfwd=tcp:{vmprovider.GUEST_HOST}:445-cmd:'))
         self.assertIn('vmforward.py', forwards[0])
         self.assertIn('127.0.0.1 16001', forwards[0], 'the destination is fixed by OllyPXE, never chosen by the guest')
+
+    def test_machine_files_go_where_vm_dir_says_and_a_refused_handover_explains_itself(self):
+        elsewhere = self.root / 'local-volume'
+        with mock.patch.dict(os.environ, {'OLLY_PXE_VM_DIR': str(elsewhere)}):
+            self.assertEqual(vmprovider.LocalQemu.scratch_root(), elsewhere)
+        with mock.patch.object(vmprovider.LocalQemu, 'scratch_root', return_value=self.root), mock.patch.object(vmprovider.LocalQemu, 'preflight'), \
+                mock.patch.object(vmprovider.LocalQemu, 'own', side_effect=PermissionError(1, 'Operation not permitted')):
+            with self.assertRaisesRegex(ValueError, 'OLLY_PXE_VM_DIR'):
+                self.provider.start(self.test_for())
 
     def test_the_open_network_drops_only_the_isolation(self):
         net = next(part for part in self.command(network='open') if part.startswith('user,id=n0'))

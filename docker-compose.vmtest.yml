@@ -13,3 +13,12 @@ services:
         VM_TESTS: "1"
     devices:
       - /dev/kvm
+    # Machine disks go on a local Docker volume: they can be tens of GB, and shared or network mounts often refuse the
+    # ownership change the sandbox needs.
+    environment:
+      OLLY_PXE_VM_DIR: /var/lib/olly-vm
+    volumes:
+      - vmtest:/var/lib/olly-vm
+
+volumes:
+  vmtest:

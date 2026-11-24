@@ -52,6 +52,7 @@ Windows setup reads its files from a file share (SMB) on the OllyPXE address.
 
 ## Test ISO does not work
 
+- **"This server may not hand files to the unprivileged user..."**: the data folder is on a network or shared mount. Set `OLLY_PXE_VM_DIR` to a local folder or Docker volume (the `docker-compose*.vmtest.yml` add-ons already do); see [Test ISO](test-iso.md).
 - **"Virtual machines are not available"** / **"QEMU is not installed"**: use the image with test support (`docker-compose.vmtest.yml`) or install `qemu-system-x86 ipxe-qemu ovmf tesseract-ocr`; see [Test ISO](test-iso.md).
 - **It is very slow**: there is no hardware acceleration. Pass `/dev/kvm` into the container, or enable nested virtualisation if OllyPXE itself runs in a virtual machine.
 - **The machine never reaches OllyPXE** (the checklist stays at the first line): the virtual machine could not reach the server. Make sure the first-stage boot files exist (**Network setup**) and that `OLLY_PXE_HOST` is an address the server itself can connect to.

@@ -42,7 +42,7 @@ Notes:
 - **Memory.** Windows gets 4 GB and Proxmox VE 8 GB by default (it loads its installer into memory); everything else gets 2 GB. OllyPXE checks the server has enough free before it starts.
 - **UEFI** needs the `ovmf` firmware package; legacy BIOS works with QEMU alone.
 - **Screen text recognition** needs `tesseract`. Without it you still see and use the screen; the boot check just cannot confirm from the screen that the guest started.
-- **Disk space.** Each machine gets a sparse disk in the data folder (`vmtest/`), 32 GB (Windows 64 GB) by default. It only uses what the installer writes, OllyPXE checks there is room for the whole disk, and it is deleted when you stop the machine.
+- **Disk space.** Each machine gets a sparse disk in `OLLY_PXE_VM_DIR` (the Docker add-ons use a local volume; otherwise the data folder's `vmtest/`), 32 GB (Windows 64 GB) by default. Keep it on local storage: sandboxing needs to give the files to an unprivileged user, which network and shared mounts often refuse. It only uses what the installer writes, OllyPXE checks there is room for the whole disk, and it is deleted when you stop the machine.
 - **One at a time.** A new machine cannot start while another is running.
 
 ## Using it
