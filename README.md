@@ -188,6 +188,7 @@ olly-pxe/
 ├── docker-compose.yml       # The default install: one host-network container, no configuration needed
 ├── docker-compose.split.yml # Advanced: web page, TFTP and SMB as three containers
 ├── docker-compose.vmtest.yml # Add-on: QEMU, UEFI firmware and OCR so the Test ISO page can create virtual machines
+├── docker-compose.split.vmtest.yml # The same add-on for the split layout
 ├── .env.example             # Settings template for the split layout (the default compose needs no .env)
 ├── pyproject.toml           # Ruff configuration
 ├── README.md

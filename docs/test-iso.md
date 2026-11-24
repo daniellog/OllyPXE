@@ -33,6 +33,7 @@ The server running OllyPXE needs QEMU. The page tells you if something is missin
 | Install type | How to get QEMU |
 | :--- | :--- |
 | **Docker** | Use the image with VM support: `docker compose -f docker-compose.yml -f docker-compose.vmtest.yml up -d --build`. It adds QEMU, UEFI firmware and screen text recognition (about 60 MB) and passes `/dev/kvm` through. |
+| **Docker, split layout** | `docker compose -f docker-compose.split.yml -f docker-compose.split.vmtest.yml up -d --build`. |
 | **Native install (Debian, Ubuntu, Proxmox container)** | `sudo apt install qemu-system-x86 ipxe-qemu ovmf tesseract-ocr` |
 
 Notes:

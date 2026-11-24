@@ -1,0 +1,17 @@
+# Test ISO support for the split layout (docker-compose.split.yml): builds the image with QEMU, UEFI firmware and OCR,
+# passes /dev/kvm through and adds the few capabilities OllyPXE needs to start each virtual machine as the
+# unprivileged `nobody` user.
+#
+#   docker compose -f docker-compose.split.yml -f docker-compose.split.vmtest.yml up -d --build
+#
+# Remove the `devices` lines if the host has no /dev/kvm; machines then run, slowly, without it. The Windows file
+# share is a separate container here, so a machine reaches it through the host's published port 445 (OLLY_PXE_HOST).
+services:
+  pxe:
+    build:
+      context: .
+      args:
+        VM_TESTS: "1"
+    devices:
+      - /dev/kvm
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
