@@ -193,8 +193,22 @@ class LocalQemu:
             command += ['-machine', 'pc']
         return command
 
+    @staticmethod
+    def scratch_root():
+        """Where test disks live: the data volume, because /tmp is a small tmpfs in the hardened container."""
+        root = tasks.ROOT / 'vmtest'
+        root.mkdir(parents=True, exist_ok=True)
+        cutoff = time.time() - 24 * 3600
+        for old in root.glob('olly-pxe-vmtest-*'):  # leftovers from a crash or a kill
+            try:
+                if old.is_dir() and old.stat().st_mtime < cutoff:
+                    shutil.rmtree(old, ignore_errors=True)
+            except OSError:
+                pass
+        return root
+
     def start(self, test):
-        self.work = Path(tempfile.mkdtemp(prefix='olly-pxe-vmtest-'))
+        self.work = Path(tempfile.mkdtemp(prefix='olly-pxe-vmtest-', dir=self.scratch_root()))
         with open(self.work / 'disk.raw', 'wb') as disk:
             disk.truncate(DISK_BYTES)
         command = self.command(test, tasks.ROOT / 'tftp')
