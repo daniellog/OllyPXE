@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from tests.e2e import test_qemu_boot as qemu_boot
 
-PORT = 16011
+PORT = qemu_boot.SERVER_PORT  # the first-stage binaries chain to this port
 PASSWORD = 'e2e-only-password-123'
 AUTH = {'Authorization': 'Basic ' + base64.b64encode(f'admin:{PASSWORD}'.encode()).decode(), 'Content-Type': 'application/json'}
 

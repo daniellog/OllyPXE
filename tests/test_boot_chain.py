@@ -433,10 +433,12 @@ class InfrastructureContractTests(unittest.TestCase):
         embed = (REPO_ROOT / 'ipxe' / 'embed.ipxe').read_text().splitlines()
         self.assertEqual(embed[0], '#!ipxe')
         self.assertIn('dhcp || shell', embed)
-        chain = [line for line in embed if line.startswith('chain ')]
-        self.assertEqual(len(chain), 1, embed)
-        # proxy-DHCP clients get the server from the proxy offer; plain DHCP clients from next-server
-        self.assertRegex(chain[0], r'^chain http://\$\{proxydhcp/next-server\}:16001/boot\.ipxe \|\| chain http://\$\{next-server\}:16001/boot\.ipxe \|\| shell$')
+        line = next(line for line in embed if 'boot.ipxe' in line)
+        # No proxy-DHCP server: use next-server without ever building the malformed URL http://:16001/... (iPXE would
+        # print an error on every ordinary boot). With one: use it, then fall back to next-server.
+        self.assertEqual(line.split(' && ')[0], 'iseq "${proxydhcp/next-server}" ""')
+        steps = line.split(' && ', 1)[1].split(' || ')
+        self.assertEqual(steps, ['chain http://${next-server}:16001/boot.ipxe', 'chain http://${proxydhcp/next-server}:16001/boot.ipxe', 'chain http://${next-server}:16001/boot.ipxe', 'shell'])
 
 
 if __name__ == '__main__':
