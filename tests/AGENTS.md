@@ -30,7 +30,9 @@ Read this before changing code under `ollypxe/`, `olly_pxe.py`, the Docker/Samba
 | `adapters.py`, `menu.py`, `/boot*`, `/grub*`, `/bootfiles`, `/live`, `/windows`, `/assets` routes | `test_boot_chain.py` assertions for **both** `pcbios` and `efi` |
 | A new boot adapter / profile kind | fixture profile and files in `PROFILES` / `BOOT_FILES`, kernel-argument assertions, and a QEMU case in `e2e/test_qemu_boot.py` if Alpine's kernel can boot it |
 | Anything firmware-specific (`${platform}`, `console`, `grub.efi`, `sanboot --drive`) | a case for the platform it applies to and one proving the other platform is handled (message and return to the menu, never an iPXE shell) |
-| `config/*.conf`, `docker-compose.yml`, `Dockerfile`, `ipxe/build-ipxe.sh`, `ipxe/embed.ipxe` | `InfrastructureContractTests` in `test_boot_chain.py` |
+| `config/*.conf`, `docker-compose*.yml`, `Dockerfile`, `ipxe/build-ipxe.sh`, `ipxe/embed.ipxe` | `InfrastructureContractTests` in `test_boot_chain.py` |
+| `services.py` (dnsmasq/smbd config, seeding), `diagnostics.py`, `/setup`, `/api/diagnostics` | `test_services.py` |
+| `packaging/*`, `.github/workflows/release.yml`, an `OLLY_PXE_*` variable, any doc link | `test_packaging.py` |
 | Auth, sessions, rate limits, CSRF, headers, uploads, fetch/SSRF | `test_security.py` |
 | ISO detection, deploy workers, catalog, drivers | `test_metadata.py` / `test_pbs_boot.py` |
 | `web/static/app.js` or templates | `test_navigation.js`; no inline `on*=` handlers (the CSP forbids them); every `data-args` must be a JSON array |

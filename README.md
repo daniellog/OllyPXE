@@ -8,11 +8,13 @@ OllyPXE is a self-hosted network boot manager and web management portal. Drop IS
 
 Drop raw ISOs into your storage directory (`/mnt/isos`), and OllyPXE automatically inspects OS metadata, assigns the optimal boot adapter (Casper CIFS, Dracut CIFS, Archiso HTTP, Debian loop-mount hook, or Windows wimboot), generates graphical 1080p iPXE menus, and boots clients across HTTP, TFTP, and SMB.
 
-The application engine is implemented entirely in the Python standard library—zero third-party `pip` dependencies—packaged as a lightweight, multi-service Docker stack.
+The application engine is implemented entirely in the Python standard library—zero third-party `pip` dependencies—shipped as a single container (or a systemd service) that includes the web UI, the boot files, TFTP and the Windows file share, so there is nothing to assemble.
 
 **Contents**
 
 <!-- toc -->
+- [Install](#install)
+  - [Quick start with Docker](#quick-start-with-docker)
 - [Architecture & Boot Flow](#architecture--boot-flow)
   - [Stage Breakdown](#stage-breakdown)
 - [Key Features](#key-features)
@@ -22,11 +24,10 @@ The application engine is implemented entirely in the Python standard library—
 - [Windows Driver Injection Architecture](#windows-driver-injection-architecture)
 - [Configuration Reference](#configuration-reference)
   - [Boot Menu & Display Settings](#boot-menu--display-settings)
-- [Quick Start](#quick-start)
-  - [1. Build and install the iPXE binaries](#1-build-and-install-the-ipxe-binaries)
-  - [2. Configure Environment](#2-configure-environment)
-  - [3. Launch Services](#3-launch-services)
-  - [4. DHCP Server Configuration](#4-dhcp-server-configuration)
+- [Telling computers where to boot](#telling-computers-where-to-boot)
+  - [Option A: let OllyPXE do it (proxy DHCP)](#option-a-let-ollypxe-do-it-proxy-dhcp)
+  - [Option B: set your router's boot options](#option-b-set-your-routers-boot-options)
+- [Building the boot files yourself](#building-the-boot-files-yourself)
 - [Security Model](#security-model)
 - [Testing & Verification](#testing--verification)
   - [Security & Quality Scanning](#security--quality-scanning)
@@ -36,11 +37,39 @@ The application engine is implemented entirely in the Python standard library—
 
 ---
 
+## Install
+
+Choose what you have. Every route ends the same way: open the web page, enter the one-time **setup code** shown in the log, create your account, then follow **Network setup**, which checks everything and tells you what is left to do.
+
+| You have | Install | Guide |
+| :--- | :--- | :--- |
+| **Proxmox VE** | One command in the Proxmox shell creates a container | [Proxmox](docs/install/proxmox.md) |
+| **Unraid** | Docker template with its own IP address | [Unraid](docs/install/unraid.md) |
+| **Portainer** | App template or paste a stack | [Portainer](docs/install/portainer.md) |
+| **Docker on Linux** | Three commands (below) | [Docker](docs/install/docker.md) |
+| **Debian, Ubuntu, Raspberry Pi OS** | One command installs a systemd service | [Linux](docs/install/linux.md) |
+| **A Windows PC** | A small Linux virtual machine with a bridged network | [Windows](docs/install/windows.md) |
+
+### Quick start with Docker
+
+```bash
+mkdir olly-pxe && cd olly-pxe
+curl -fsSLO https://github.com/daniellog/OllyPXE/releases/latest/download/docker-compose.yml
+docker compose up -d
+docker compose logs olly-pxe | grep "Setup code"
+```
+
+Open `http://<this machine>:16001/`, enter the code and create your account. Then tell your network where to boot: see [Telling computers where to boot](#telling-computers-where-to-boot). If something does not work, see [Troubleshooting](docs/troubleshooting.md).
+
+> Network booting needs the server to sit directly on your network, so install it on a Linux machine, a Proxmox/Unraid host or a Linux VM. Docker Desktop on Windows or macOS cannot do this.
+
+---
+
 ## Architecture & Boot Flow
 
 ```
                       +─────────────────────────────────────────+
-                      |         Your existing DHCP server         |
+                      |   Your DHCP server (or OllyPXE proxy DHCP)  |
                       |   Provides IP + next-server + bootfile   |
                       +────────────────────┬────────────────────+
                                            │
@@ -53,7 +82,7 @@ The application engine is implemented entirely in the Python standard library—
          │ 2. TFTP (:69/udp)                  │ 3. HTTP (:16001/tcp)             │ 4. SMB (:445/tcp)
          ▼                                    ▼                                  ▼
 +─────────────────+                  +──────────────────+               +────────────────+
-| olly-pxe-tftp   |                  | olly-pxe         |               | olly-pxe-smb   |
+| TFTP            |                  | HTTP             |               | SMB            |
 | (dnsmasq)       |                  | (Python Manager) |               | (Samba smbd)   |
 | Serves:         |                  | Serves:          |               | Serves:        |
 | - undionly.kpxe |                  | - boot.ipxe      |               | - Windows media|
@@ -64,14 +93,16 @@ The application engine is implemented entirely in the Python standard library—
 +─────────────────+                  +──────────────────+               +────────────────+
 ```
 
+All three servers run inside the one OllyPXE container (or systemd service) by default.
+
 ### Stage Breakdown
 
 | Stage | Protocol | Endpoint | Description |
 | :--- | :--- | :--- | :--- |
-| **1. DHCP Discovery** | UDP:67/68 | Your DHCP server | Client receives IP address, next-server pointer (`Option 66`), and boot filename (`Option 67`). |
-| **2. iPXE Bootstrap** | TFTP:69 | `olly-pxe-tftp` (`dnsmasq`) | Transfers `ipxe.efi` (UEFI) or `undionly.kpxe` (BIOS). The binaries embed `ipxe/embed.ipxe`, which runs `dhcp` and chains `http://<next-server>:16001/boot.ipxe`. |
-| **3. Menu & Assets** | HTTP:16001 | `olly-pxe` (Python core) | Loads graphical console background, menu definitions, kernels, and initial ramdisks. |
-| **4. Media Transport** | HTTP / SMB | `olly-pxe` / `olly-pxe-smb` | Linux distros fetch rootfs/squashfs via HTTP or CIFS; Windows WinPE maps SMB guest share to launch `setup.exe`. |
+| **1. DHCP Discovery** | UDP:67/68 (+4011) | Your DHCP server, or OllyPXE's proxy DHCP | Client receives an IP address from your router and the boot server and file either from the router (`Option 66`/`67`) or from OllyPXE's proxy DHCP answer. |
+| **2. iPXE Bootstrap** | TFTP:69 | TFTP (`dnsmasq`) | Transfers `ipxe.efi` (UEFI) or `undionly.kpxe` (BIOS). The binaries embed `ipxe/embed.ipxe`, which runs `dhcp` and chains `http://<server>:16001/boot.ipxe` (the proxy-DHCP server if there is one, otherwise `next-server`). |
+| **3. Menu & Assets** | HTTP:16001 | HTTP (Python core) | Loads graphical console background, menu definitions, kernels, and initial ramdisks. |
+| **4. Media Transport** | HTTP / SMB | HTTP / SMB | Linux distros fetch rootfs/squashfs via HTTP or CIFS; Windows WinPE maps SMB guest share to launch `setup.exe`. |
 
 ---
 
@@ -114,7 +145,7 @@ OllyPXE analyzes the internal layout of scanned ISOs and assigns the optimal nat
 
 ## Directory Structure & State Persistence
 
-State is retained on the Docker host across container updates and rebuilds.
+State is kept outside the container (Docker volumes by default) across upgrades and rebuilds.
 
 ```
 olly-pxe/
@@ -122,9 +153,11 @@ olly-pxe/
 ├── ollypxe/                 # Application package (standard library only)
 │   ├── adapters.py          # iPXE/GRUB script templates, WinPE startup script, loopback initrd hooks
 │   ├── config.py            # Advertised host/port shared by all modules
-│   ├── db.py                # SQLite schema, user auth, sessions, boot logging
+│   ├── db.py                # SQLite schema, user auth, first-run setup, sessions, boot logging
+│   ├── diagnostics.py       # Self-checks behind the Network setup page
 │   ├── detector.py          # ISO format introspection, WIM inspection, metadata
 │   ├── menu.py              # /boot.ipxe menu generator
+│   ├── services.py          # Starts and supervises the built-in TFTP/proxy-DHCP (dnsmasq) and SMB (smbd)
 │   ├── server.py            # HTTP request router (route tables), BaseHTTPRequestHandler, log streaming
 │   ├── tasks.py             # Background task runner, deploy workers, catalog management
 │   ├── util.py              # Safe filesystem helpers, subprocess runners
@@ -133,7 +166,9 @@ olly-pxe/
 ├── config/                  # Daemon configuration baked into the image
 │   ├── dnsmasq-pxe.conf     # TFTP-only dnsmasq configuration
 │   └── smb-pxe.conf         # Windows WinPE guest Samba configuration
-├── ipxe/                    # First-stage bootloader build (not part of the image)
+├── docs/                    # Install guides per platform and troubleshooting
+├── packaging/               # Installers and templates: linux/install.sh, proxmox/create-lxc.sh, unraid/, portainer/
+├── ipxe/                    # First-stage bootloader build (compiled into the image by the Dockerfile)
 │   ├── build-ipxe.sh        # Builds undionly.kpxe / ipxe.efi / snponly.efi into build/
 │   ├── embed.ipxe           # Script embedded in the binaries: dhcp, then chain /boot.ipxe
 │   └── patches/             # iPXE source patches applied by the build
@@ -145,9 +180,10 @@ olly-pxe/
 ├── tests/                   # Test suite; see tests/README.md
 │   └── e2e/                 # QEMU boots of real BIOS and UEFI virtual machines
 ├── .github/workflows/       # CI
-├── Dockerfile               # One image for the pxe, tftp and smb services
-├── docker-compose.yml       # pxe, tftp, and smb multi-container composition
-├── .env.example             # Host configuration template (copy to .env)
+├── Dockerfile               # One image: builds iPXE, bundles wimboot, runs everything
+├── docker-compose.yml       # The default install: one host-network container, no configuration needed
+├── docker-compose.split.yml # Advanced: web page, TFTP and SMB as three containers
+├── .env.example             # Settings template for the split layout (the default compose needs no .env)
 ├── pyproject.toml           # Ruff configuration
 ├── README.md
 ├── AGENTS.md                # Instructions for automation agents (tests/AGENTS.md covers tests)
@@ -161,9 +197,11 @@ olly-pxe/
 
 | Host Mount Path | Container Mount Path | Contents |
 | :--- | :--- | :--- |
-| `${OLLY_PXE_DATA_DIR}` (`/var/lib/olly-pxe`) | `/var/lib/olly-pxe` | Profiles, local database, extracted kernels, initrds, injected `boot.wim`, TFTP binaries |
-| `${OLLY_PXE_ISO_DIR_HOST}` (`/mnt/isos`) | `/mnt/isos` | Raw ISO files managed via the Web UI |
-| `${OLLY_DOCKER_LOG_DIR}` (opt-in, default `/var/empty`) | `/docker-logs:ro` | Docker container logs for Web UI service log streaming; exposes every container's logs to the pxe service, so enable deliberately |
+| Volume `olly-data` (split layout: `${OLLY_PXE_DATA_DIR}`) | `/var/lib/olly-pxe` | Profiles, local database, extracted kernels, initrds, injected `boot.wim`, TFTP binaries, wimboot |
+| Volume `olly-isos` (split layout: `${OLLY_PXE_ISO_DIR_HOST}`) | `/mnt/isos` | Raw ISO files managed via the Web UI |
+| `${OLLY_DOCKER_LOG_DIR}` (split layout, opt-in, default `/var/empty`) | `/docker-logs:ro` | Docker container logs for Web UI service log streaming; exposes every container's logs to the pxe service, so enable deliberately |
+
+The container copies its bundled boot files (`undionly.kpxe`, `ipxe.efi`, `snponly.efi`, `wimboot`, `grub.efi`) into the data directory the first time it starts and never overwrites a file that is already there, so a binary you built yourself is kept.
 
 ---
 
@@ -181,20 +219,25 @@ Windows PE requires network and disk drivers to reach the SMB installation share
 
 ## Configuration Reference
 
-All runtime variables are loaded from `.env` in the project root:
+Every setting is optional. With Docker, put them in a `.env` file next to `docker-compose.yml`; for a native install, in `/etc/olly-pxe/olly-pxe.env`.
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `OLLY_PXE_HOST` | *(set it)* | Name or IP your PXE clients use to reach the server (e.g. `192.0.2.10`). If unset the server guesses its own address and logs a warning; inside a container that guess is wrong. |
+| `OLLY_PXE_HOST` | *(detected)* | Name or IP your PXE clients use to reach the server (e.g. `192.0.2.10`). Detected automatically on a host or with host networking; **Network setup** flags a guess that looks like a container address. |
+| `OLLY_PXE_PROXY_DHCP` | `off` | `on` makes OllyPXE answer PXE clients next to your router's DHCP server (see [Telling computers where to boot](#telling-computers-where-to-boot)). |
+| `OLLY_PXE_TFTP` | `auto` | `on`, `off` or `auto`: run the built-in TFTP server. `auto` skips it if UDP 69 is already in use. |
+| `OLLY_PXE_SMB` | `auto` | `on`, `off` or `auto`: run the built-in Windows file share. `auto` skips it if TCP 445 is already in use. |
+| `OLLY_PXE_INTERFACE` | *(all)* | Serve TFTP/proxy DHCP only on this network interface. |
+| `OLLY_PXE_IMAGE` | `ghcr.io/daniellog/ollypxe:latest` | Image used by `docker-compose.yml`. |
 | `OLLY_PXE_PORT` | `16001` | External HTTP service port. |
 | `OLLY_PXE_NETCONSOLE_PORT` | `6666` | UDP port for incoming client kernel `netconsole` datagrams. |
-| `OLLY_PXE_USER` | `admin` | Bootstrap administrator username. |
-| `OLLY_PXE_PASSWORD` | *(set it)* | Bootstrap administrator password; a warning is logged if it is empty or still the example value. |
-| `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Host path for extracted media, configs, databases, and TFTP root. |
-| `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Host storage directory for ISO images. |
+| `OLLY_PXE_USER` | `admin` | Bootstrap administrator username (only used with `OLLY_PXE_PASSWORD`). |
+| `OLLY_PXE_PASSWORD` | *(empty)* | Optional bootstrap administrator password for unattended installs. Leave it unset to use the first-run setup screen instead. |
+| `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Split layout only: host path for extracted media, configs, databases, and TFTP root. |
+| `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Split layout only: host storage directory for ISO images. |
 | `OLLY_PXE_TRUSTED_PROXIES` | *(empty)* | Comma-separated reverse proxy IPs trusted to provide `X-Forwarded-For` and `X-Forwarded-Proto`. Nothing is trusted unless set. |
 | `OLLY_DOCKER_LOG_DIR` | `/var/empty` | Set to `/var/lib/docker/containers` to enable UI log streaming (opt-in; see Host Mounts). |
-| `OLLY_PXE_SMB_BIND` | `0.0.0.0` | Host address the SMB shares (139/445) are published on; Samba also only answers private networks (`hosts allow`). |
+| `OLLY_PXE_SMB_BIND` | `0.0.0.0` | Split layout only: host address the SMB shares (139/445) are published on; Samba also only answers private networks (`hosts allow`). |
 | `OLLY_PXE_FETCH_ALLOW_PRIVATE` | *(unset)* | Set to `1` to let ISO/driver URL fetches reach private (RFC1918) addresses such as a local mirror. |
 | `OLLY_PXE_LOG_LEVEL` | `INFO` | Manager log level. |
 
@@ -210,37 +253,17 @@ Persistent iPXE boot console configuration managed via Web UI (`#settings`) or `
 
 ---
 
-## Quick Start
+## Telling computers where to boot
 
-### 1. Build and install the iPXE binaries
+A computer only network boots when something on your network tells it where to go. The **Network setup** page in the web UI shows the exact values for your installation. Choose one approach.
 
-Compile `undionly.kpxe` (legacy BIOS) and `ipxe.efi` (x86-64 UEFI) with the chain-load script embedded, then
-copy them into the TFTP root, which is `tftp/` inside your data directory:
+### Option A: let OllyPXE do it (proxy DHCP)
 
-```bash
-./ipxe/build-ipxe.sh                      # needs git, make, gcc, binutils, perl, liblzma-dev; writes build/
-mkdir -p /var/lib/olly-pxe/tftp
-cp build/undionly.kpxe build/ipxe.efi build/snponly.efi /var/lib/olly-pxe/tftp/
-```
+Set `OLLY_PXE_PROXY_DHCP=on` (in the container settings, `.env`, or the Unraid/Portainer form). OllyPXE then answers computers that ask to network boot, on both BIOS and UEFI, while your router keeps handing out addresses as before. **Your router needs no changes.**
 
-By default the binaries chain to `http://<next-server>:16001/boot.ipxe`, i.e. the DHCP next-server on the default port. To bake in a different address or port, set `OLLY_PXE_BOOT_URL`, for example `OLLY_PXE_BOOT_URL=http://pxe.example.net:8080/boot.ipxe ./ipxe/build-ipxe.sh`. `OLLY_PXE_BUILD_DIR` changes the output directory.
+Use this only when nothing else on the network sends PXE boot options; otherwise computers get two answers. It never hands out addresses, so it cannot disturb normal DHCP.
 
-### 2. Configure Environment
-
-```bash
-cp .env.example .env
-# Edit OLLY_PXE_HOST, OLLY_PXE_PASSWORD, and directory paths
-nano .env
-```
-
-### 3. Launch Services
-
-```bash
-docker compose up -d --build
-curl -fsS http://127.0.0.1:16001/healthz
-```
-
-### 4. DHCP Server Configuration
+### Option B: set your router's boot options
 
 OllyPXE does not run an authoritative DHCP server. Configure your existing network router or DHCP server with TFTP pointer (`next-server` / Option 66) and boot file options (`bootfile-name` / Option 67) based on client architecture (Option 93).
 
@@ -349,6 +372,19 @@ set [find address="192.168.1.0/24"] next-server=<tftp-server-ip> boot-file-name=
 
 ---
 
+## Building the boot files yourself
+
+The container image already contains `undionly.kpxe` and `ipxe.efi`, built from a pinned iPXE commit. To build your own, for example to chain to a fixed address, compile them with the chain-load script embedded:
+
+```bash
+./ipxe/build-ipxe.sh                      # needs git, make, gcc, binutils, perl, liblzma-dev; writes build/
+cp build/undionly.kpxe build/ipxe.efi build/snponly.efi /var/lib/olly-pxe/tftp/
+```
+
+By default the binaries chain to `http://<server>:16001/boot.ipxe`, where `<server>` is the proxy-DHCP server if there is one, otherwise the DHCP next-server. To bake in a different address or port, set `OLLY_PXE_BOOT_URL`, for example `OLLY_PXE_BOOT_URL=http://pxe.example.net:8080/boot.ipxe ./ipxe/build-ipxe.sh`. `OLLY_PXE_BUILD_DIR` changes the output directory. Files you place in the data directory's `tftp/` folder are never overwritten by the container.
+
+---
+
 ## Security Model
 
 - **Authentication**: HTTP Basic authentication backed by local SQLite storage (`users.sqlite3`, mode `0600`) utilizing `scrypt` hashing with unique per-user salts.
@@ -356,12 +392,12 @@ set [find address="192.168.1.0/24"] next-server=<tftp-server-ip> boot-file-name=
 - **Sessions**: Cookie sessions re-check the account on every request, so disabling, deleting, demoting or resetting a user's password takes effect immediately; changing your own password signs out your other sessions.
 - **Unauthenticated Write Paths**: Netconsole datagrams, `POST /api/boots/log` and boot-event history are rate limited per client IP and size capped so they cannot flood SQLite or evict real history.
 - **Content Security Policy**: No inline scripts or event-handler attributes; the UI script is served from `/ui/app.js` and the policy uses `script-src 'self'`.
-- **Bootstrap Deactivation**: Setting up the first persistent administrator disables default `.env` bootstrap credentials.
+- **First-run setup**: A fresh install has no default password. The web page is closed until someone enters a one-time setup code (written to the container log and to a `0600` file, deleted after use) and creates the first administrator; wrong codes are rate limited. Setting up the first persistent administrator also disables any `.env` bootstrap credentials.
 - **CSRF Defense**: Mutation requests originating from browsers require valid CSRF tokens.
 - **Payload Bounds**: Strict request body length enforcement on all mutation endpoints to prevent memory exhaustion attacks.
 - **Filesystem Isolation**: File names are checked against strict regex allowlists. Archive unpacking rejects path traversal components (`..`) and absolute symlinks.
 - **SSRF Hardening**: URL fetch endpoints deny private, loopback, link-local, multicast, and cloud metadata addresses, validate redirects, and re-check the resolved address at connection time (no DNS-rebinding window). Set `OLLY_PXE_FETCH_ALLOW_PRIVATE=1` to permit private LAN mirrors.
-- **Container Hardening**: The pxe service drops all capabilities except `DAC_OVERRIDE`/`FOWNER`, runs with a read-only root filesystem, and the base image is pinned by digest. `assets/SHA256SUMS` records the committed `grub.efi` checksum (verified in CI).
+- **Container Hardening**: The container drops all capabilities except the few the daemons need (binding TFTP/SMB ports, dropping privileges), runs with a read-only root filesystem and `no-new-privileges`, the base image is pinned by digest, and `wimboot` is downloaded against a pinned checksum. Release images carry SBOM and provenance attestations. `assets/SHA256SUMS` records the committed `grub.efi` checksum (verified in CI).
 - **Public Boot Endpoints**: PXE firmware endpoints (`/boot.ipxe`, `/isos/*`, `/bootfiles/*`) are public by design, as PXE firmware does not support authentication headers. Boot attempts are recorded in SQLite `boot_events` for auditability.
 
 ---

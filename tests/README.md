@@ -9,6 +9,7 @@ Everything here runs on a laptop or on GitHub Actions. Nothing needs access to a
 - [QEMU boots (`e2e/test_qemu_boot.py`)](#qemu-boots-e2etest_qemu_bootpy)
   - [Running locally (Linux)](#running-locally-linux)
   - [Reading a failure](#reading-a-failure)
+- [Checking proxy DHCP by hand](#checking-proxy-dhcp-by-hand)
 - [Writing tests](#writing-tests)
   - [`pxe_compat.py`](#pxe_compatpy)
   - [Shared state](#shared-state)
@@ -16,8 +17,9 @@ Everything here runs on a laptop or on GitHub Actions. Nothing needs access to a
 
 | Layer | Files | Needs | Time |
 | :--- | :--- | :--- | :--- |
-| Unit and API | `test_metadata.py`, `test_security.py`, `test_pbs_boot.py`, `test_navigation.js` | Python 3.13 with `hashlib.scrypt`, `node`; on Linux also `7z` and `prlimit` | ~30 s |
+| Unit and API | `test_metadata.py`, `test_security.py`, `test_pbs_boot.py`, `test_services.py` (embedded services, first-run setup, diagnostics), `test_navigation.js` | Python 3.13 with `hashlib.scrypt`, `node`; on Linux also `7z` and `prlimit` | ~30 s |
 | PXE chain, simulated BIOS and UEFI | `test_boot_chain.py`, `ipxe_sim.py` | nothing extra | ~2 s |
+| Packaging and docs contracts | `test_packaging.py` (installer scripts, Unraid/Portainer templates, release workflow, documentation links) | `bash`; `shellcheck` if present | ~1 s |
 | **PXE boot in QEMU, real BIOS and UEFI** | `e2e/test_qemu_boot.py` | QEMU, OVMF, iPXE binaries you built, one download | 2-10 min |
 
 ```bash
@@ -90,6 +92,18 @@ The message includes the tail of the serial console and of the server log.
 - **Nothing on serial, no `GET /boot.ipxe` in the server log:** iPXE never started or could not reach the host. Check the e2e iPXE binaries were built with the `10.0.2.2:16001` URL and that port 16001 is free.
 - **`/boot.ipxe` requested but no profile request:** the menu keys did not land; check the menu still has the `1`, `o`, `ret` hotkeys.
 - **Kernel and initrd fetched but no kernel output:** the kernel arguments lack `console=ttyS0`, or the kernel failed early on that firmware.
+
+## Checking proxy DHCP by hand
+
+`tests/tools/pxe_client_probe.py` behaves like PXE firmware: it sends a DHCP discover (BIOS or UEFI, plain PXE or already-iPXE), follows the boot menu in the answer and prints the boot file the server hands out. It needs UDP port 68, so run it as root in a container attached to the network under test, never on a production network:
+
+```bash
+docker network create --subnet 172.29.78.0/24 probe-net
+docker run -d --name olly --network probe-net --ip 172.29.78.2 --cap-add NET_ADMIN -e OLLY_PXE_PROXY_DHCP=on -e OLLY_PXE_HOST=172.29.78.2 olly-pxe:local
+docker run --rm --network probe-net -v "$PWD/tests/tools:/t:ro" python:3.13-slim python3 /t/pxe_client_probe.py --arch efi64 --ipxe
+```
+
+Expected files: `undionly.kpxe` (BIOS), `ipxe.efi` (UEFI) for plain PXE clients and `olly.ipxe` for clients already running iPXE.
 
 ## Writing tests
 

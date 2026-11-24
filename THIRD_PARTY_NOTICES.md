@@ -1,9 +1,9 @@
 # Third-party software and notices
 
-OllyPXE's own source code is original work, released under the Apache License 2.0 (see `LICENSE` and `NOTICE`). It does not bundle or link against third-party libraries: the
+OllyPXE's own source code is original work, released under the Apache License 2.0 (see `LICENSE` and `NOTICE`). It does not link against third-party libraries: the
 Python application uses only the standard library, and every other component below is run as a separate
-program (a subprocess or a container service) or fetched at build or test time. This file lists what is
-used, under which license, and whether anything from it is redistributed in this repository.
+program (a subprocess or a container service). This file lists what is used, under which license, and what is
+redistributed in this repository, in the published container image, and in release downloads.
 
 Open-source status of everything below was checked against the projects' own license statements. No
 proprietary software is required to build, run or test OllyPXE.
@@ -12,7 +12,9 @@ proprietary software is required to build, run or test OllyPXE.
 
 <!-- toc -->
 - [Redistributed in this repository](#redistributed-in-this-repository)
-- [Used at build or run time, not redistributed here](#used-at-build-or-run-time-not-redistributed-here)
+- [Redistributed in the container image and release files](#redistributed-in-the-container-image-and-release-files)
+- [Corresponding source](#corresponding-source)
+- [Used at build or run time, not redistributed](#used-at-build-or-run-time-not-redistributed)
 - [Development and CI tooling](#development-and-ci-tooling)
 - [Operating-system images](#operating-system-images)
 - [Trademarks](#trademarks)
@@ -26,23 +28,45 @@ proprietary software is required to build, run or test OllyPXE.
 | `ipxe/patches/ipxe-fbcon-scale.patch` | Patch to iPXE `src/core/fbcon.c` | GPL-2.0-or-later with the UBDL exception (derivative of iPXE) | Applied to iPXE at build time; not covered by OllyPXE's own license. |
 | `ipxe/embed.ipxe` | Script embedded into iPXE builds | OllyPXE's license | Original, three lines. |
 
-## Used at build or run time, not redistributed here
+## Redistributed in the container image and release files
+
+The published image (`ghcr.io/<owner>/ollypxe`) and the release downloads (`olly-pxe-boot-files.tar.gz`) contain these third-party programs. They run as separate programs and are not linked into OllyPXE.
+
+| Component | License | In the image as |
+| :--- | :--- | :--- |
+| [iPXE](https://ipxe.org/) | GPL-2.0-or-later with the UBDL exception | `undionly.kpxe`, `ipxe.efi`, `snponly.efi`: built in the image from upstream commit `65450656e502c2456b9b32b9dff09152f2a754b8`, with `ipxe/patches/ipxe-fbcon-scale.patch` applied and `ipxe/embed.ipxe` embedded. |
+| [wimboot](https://ipxe.org/wimboot) | GPL-2.0-or-later | `wimboot` v2.9.0, downloaded from the upstream release and verified against a pinned SHA-256 (see `Dockerfile`). |
+| GNU GRUB | GPL-3.0-or-later | `grub.efi`, the same binary as in the repository (above). |
+| [dnsmasq](https://thekelleys.org.uk/dnsmasq/doc.html) | GPL-2.0 or GPL-3.0 | Debian package: TFTP and optional proxy DHCP. |
+| [Samba](https://www.samba.org/) | GPL-3.0-or-later | Debian package: the Windows setup file share. |
+| [p7zip](https://github.com/p7zip-project/p7zip) (Debian `p7zip-full`) | LGPL-2.1-or-later; Debian's build excludes the non-free unRAR code | Debian package: ISO listing and extraction. |
+| [wimlib](https://wimlib.net/) (Debian `wimtools`) | GPL-3.0-or-later or LGPL-3.0-or-later | Debian package: injecting drivers into Windows `boot.wim`. |
+| [tini](https://github.com/krallin/tini) | MIT | Debian package: init process that reaps child processes. |
+| util-linux (`prlimit`) | GPL-2.0-or-later and others | Debian package: resource limits on inspection subprocesses. |
+| Python 3.13 and its standard library | PSF-2.0 | `python:3.13-slim-bookworm` base image (Debian). |
+
+## Corresponding source
+
+For every GPL or LGPL component above, the exact source is publicly available:
+
+- **iPXE** at the commit named above from <https://github.com/ipxe/ipxe>; the only changes are `ipxe/patches/ipxe-fbcon-scale.patch`, `ipxe/embed.ipxe` and the configuration written by `ipxe/build-ipxe.sh`, all in this repository, so the binaries can be rebuilt exactly with `ipxe/build-ipxe.sh`.
+- **wimboot** v2.9.0 from <https://github.com/ipxe/wimboot> (tag `v2.9.0`).
+- **GRUB** from the sources named in the first table.
+- **Debian packages** with `apt-get source <package>` (Debian publishes the source of every package it distributes), at the versions in the image's base layer.
+
+If you cannot obtain any of this, open an issue and the corresponding source will be provided.
+
+## Used at build or run time, not redistributed
 
 | Component | License | How it is used |
 | :--- | :--- | :--- |
-| [iPXE](https://ipxe.org/) | GPL-2.0-or-later with UBDL | Cloned from upstream and compiled by `ipxe/build-ipxe.sh`; you build and host the binaries. |
-| [wimboot](https://ipxe.org/wimboot) | GPL-2.0-or-later | Supplied by the operator for Windows PE boots; not shipped. |
-| [dnsmasq](https://thekelleys.org.uk/dnsmasq/doc.html) | GPL-2.0 or GPL-3.0 | TFTP service in the Docker image (installed from Debian). |
-| [Samba](https://www.samba.org/) | GPL-3.0-or-later | SMB shares in the Docker image (installed from Debian). |
-| [p7zip](https://github.com/p7zip-project/p7zip) (Debian `p7zip-full`) | LGPL-2.1-or-later; Debian's build excludes the non-free unRAR code | ISO listing and extraction. |
-| [wimlib](https://wimlib.net/) (Debian `wimtools`) | GPL-3.0-or-later or LGPL-3.0-or-later | Injecting drivers into Windows `boot.wim`. |
-| util-linux (`prlimit`) | GPL-2.0-or-later and others | Resource limits on inspection subprocesses. |
-| Python 3.13 and its standard library | PSF-2.0 | Runtime (`python:3.13-slim-bookworm` base image, Debian). |
-| Docker / Docker Compose | Apache-2.0 | Packaging and orchestration. |
+| Docker, Docker Compose, BuildKit | Apache-2.0 | Packaging, orchestration and image builds. |
+| systemd | LGPL-2.1-or-later | Runs the native Linux install as a service. |
+| Debian, Ubuntu (apt) | Various | Base for the native Linux install: `install.sh` installs the packages above from the system's own repositories. |
+| GitHub Actions (`actions/*`, `docker/*`) | MIT / Apache-2.0 | CI and release automation. |
 
-If you publish a container image built from this repository you become a distributor of the Debian and
-GPL components inside it and must provide their corresponding source (Debian publishes it for every
-package; `apt-get source <package>` fetches it).
+If you publish your own build of the image you become a distributor of the components in the first table and
+should keep the [Corresponding source](#corresponding-source) statement accurate for it.
 
 ## Development and CI tooling
 
@@ -52,6 +76,7 @@ package; `apt-get source <package>` fetches it).
 | [Bandit](https://github.com/PyCQA/bandit) | Apache-2.0 | Security scan |
 | [Gitleaks](https://github.com/gitleaks/gitleaks) | MIT | Secret scan (CLI image, not the licensed GitHub Action) |
 | [Hadolint](https://github.com/hadolint/hadolint) | GPL-3.0 | Dockerfile lint (run, not distributed) |
+| [ShellCheck](https://www.shellcheck.net/) | GPL-3.0 | Lint of the installer scripts (run, not distributed) |
 | [Pillow](https://python-pillow.org/) | MIT-CMU (HPND) | `scripts/generate_menu_png.py` and `scripts/generate_favicon.py` only; not a runtime dependency |
 | [DejaVu fonts](https://dejavu-fonts.github.io/) | Bitstream Vera license / public domain additions (free to use, modify and redistribute) | Text rendered into `assets/menu*.png`; the fonts themselves are not included |
 | [QEMU](https://www.qemu.org/) | GPL-2.0 | End-to-end boot tests |

@@ -17,7 +17,11 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DOCUMENTS = ["README.md", "AGENTS.md", "THIRD_PARTY_NOTICES.md", "tests/README.md", "tests/AGENTS.md"]
+DOCUMENTS = [
+    "README.md", "AGENTS.md", "THIRD_PARTY_NOTICES.md", "tests/README.md", "tests/AGENTS.md",
+    "docs/troubleshooting.md", "docs/install/docker.md", "docs/install/unraid.md", "docs/install/portainer.md",
+    "docs/install/proxmox.md", "docs/install/linux.md", "docs/install/windows.md",
+]
 START, END = "<!-- toc -->", "<!-- tocstop -->"
 HEADING = re.compile(r"^(#{2,3})\s+(.*?)\s*#*\s*$")
 

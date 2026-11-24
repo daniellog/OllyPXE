@@ -20,6 +20,7 @@ detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
   - [6. EFI handover and netconsole telemetry](#6-efi-handover-and-netconsole-telemetry)
 - [Testing](#testing)
 - [Security and quality tooling](#security-and-quality-tooling)
+- [Installation and packaging](#installation-and-packaging)
 - [Deployment](#deployment)
 <!-- tocstop -->
 
@@ -29,11 +30,13 @@ detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
 | :--- | :--- |
 | `olly_pxe.py`, `ollypxe/` | The application (standard library only) |
 | `assets/` | Files served at runtime: logo, icons, iPXE menu backgrounds, `grub.efi` |
-| `config/` | `dnsmasq-pxe.conf` and `smb-pxe.conf`, baked into the image at `/app/config/` |
-| `ipxe/` | First-stage bootloader build: `build-ipxe.sh`, `embed.ipxe`, patches |
+| `config/` | `smb-pxe.conf` (rendered with local paths by `ollypxe/services.py`) and `dnsmasq-pxe.conf` (used by the split layout), baked into the image at `/app/config/` |
+| `ipxe/` | First-stage bootloader build: `build-ipxe.sh`, `embed.ipxe`, patches; compiled into the image by the `Dockerfile` |
+| `docs/` | Install guides per platform (`docs/install/`) and `troubleshooting.md` |
+| `packaging/` | `linux/install.sh`, `proxmox/create-lxc.sh`, `unraid/olly-pxe.xml`, `portainer/templates.json` |
 | `scripts/` | Developer tools (`generate_menu_png.py`, `generate_favicon.py`, `update_toc.py`); not part of the image |
 | `tests/` | Test suite; see [tests/README.md](tests/README.md) |
-| `Dockerfile`, `docker-compose.yml`, `.env.example` | One image, three services (`pxe`, `tftp`, `smb`) |
+| `Dockerfile`, `docker-compose.yml`, `docker-compose.split.yml`, `.env.example` | One all-in-one image. The default compose runs one host-network container; the split file runs it as `pxe`, `tftp` and `smb` containers |
 
 Site-specific operations (hostnames, addresses, hypervisors, secret stores, deployment scripts) do not belong
 in this repository. Keep them in your own infrastructure repository and configure OllyPXE through its
@@ -66,11 +69,11 @@ environment variables.
 ### 4. Windows SMB permissions guardrail
 - Extracted Windows media is written with mode `0644`. Samba maps Windows `GENERIC_EXECUTE` to the Linux execute bit, so without an override WinPE fails to run `setup.exe` with `Access is denied.`
 - `config/smb-pxe.conf` must keep `acl allow execute always = yes` under `[isos]`.
-- After changing Samba configuration, reload or restart the service:
+- After changing Samba configuration, reload or restart the service. In the default install smbd is a child of the manager, so restart the container (`docker compose restart olly-pxe`) or the unit (`systemctl restart olly-pxe`). In the split layout:
   ```bash
-  docker compose restart smb
+  docker compose -f docker-compose.split.yml restart smb
   # or signal without a restart
-  docker compose kill -s HUP smb
+  docker compose -f docker-compose.split.yml kill -s HUP smb
   ```
 
 ### 5. Security guardrails
@@ -81,6 +84,7 @@ environment variables.
 - **Payload caps**: every mutating endpoint uses `body_length(handler, cap=...)` (64 KB for JSON and forms by default, larger only for uploads).
 - **Unauthenticated writes** (netconsole, `POST /api/boots/log`, boot events) are rate limited per IP and size capped.
 - **Outbound fetches** go through the guarded opener in `tasks.py`, which rejects loopback, link-local and private targets unless `OLLY_PXE_FETCH_ALLOW_PRIVATE` is set.
+- **First-run setup**: with no `OLLY_PXE_PASSWORD` and no admin account, every page redirects to `/setup`, which needs the one-time code from `first-run-code` (`db.setup_token()`); failures count toward `auth_locked()`. Never add a default password or a way to skip the code.
 - **Boot milestones**: PXE chain events are stored through `record_boot()` in SQLite `boot_events` and exposed to authenticated users at `/api/boots`.
 
 ### 6. EFI handover and netconsole telemetry
@@ -111,15 +115,27 @@ gitleaks detect --source .                                            # secrets,
 hadolint Dockerfile                                                   # Dockerfile lint
 ```
 
+## Installation and packaging
+
+The project is meant to be installed by people who are not technical, so the install paths are part of the product:
+
+- `docker-compose.yml` must work with **no** `.env` and no edits (`tests/test_packaging.py` checks this). Every `${VAR}` needs a default.
+- `ollypxe/services.py` owns the built-in TFTP/proxy-DHCP/SMB. Keep dnsmasq file names with their extension (dnsmasq appends `.0` to bare names), keep every writable path under `OLLY_PXE_RUN_DIR`, `/tmp` or a tmpfs, and never overwrite files the user put in the data directory.
+- Proxy DHCP is **opt-in** (`OLLY_PXE_PROXY_DHCP`). Never enable it by default and never run it on a production network while testing; use an isolated Docker network and `tests/tools/pxe_client_probe.py`.
+- A new `OLLY_PXE_*` variable needs a row in the README configuration table; installer, compose, Unraid and Portainer files may only set variables the program reads (a test enforces it).
+- `packaging/linux/install.sh` downloads only files that `.github/workflows/release.yml` publishes, and verifies them against `SHA256SUMS`.
+- Anything you cannot run (Unraid, Portainer, a real Proxmox host, real-LAN proxy DHCP) must be called out as untested in the change description.
+
 ## Deployment
 
-Build and start the stack on the host that will serve PXE clients:
+The default install is a single container; see the [install guides](docs/install/docker.md). To run a checkout:
 
 ```bash
-cp .env.example .env     # set OLLY_PXE_HOST, OLLY_PXE_PASSWORD, paths
-docker compose up -d --build
+docker build -t olly-pxe:local .                  # the first build compiles iPXE and takes several minutes
+OLLY_PXE_IMAGE=olly-pxe:local docker compose up -d
+docker compose logs olly-pxe | grep "Setup code"
 ```
 
-Install the iPXE binaries (`ipxe/build-ipxe.sh`) into `<data dir>/tftp/` and point your DHCP server's
-next-server (option 66) and boot file name (option 67) at the host: `undionly.kpxe` for legacy BIOS clients,
-`ipxe.efi` for UEFI clients.
+Then point your DHCP server at the host (`OLLY_PXE_PROXY_DHCP=on`, or next-server / option 66 and boot file name /
+option 67: `undionly.kpxe` for legacy BIOS clients, `ipxe.efi` for UEFI clients). **Network setup** in the web page
+shows the exact values. The three-container layout is `docker-compose.split.yml`.

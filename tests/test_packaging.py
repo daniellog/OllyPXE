@@ -115,5 +115,53 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('python -m unittest', self.release, 'releases are gated on the tests')
 
 
+class DocumentationLinkTests(unittest.TestCase):
+    """Every relative link and anchor in the Markdown documents must resolve."""
+
+    @staticmethod
+    def anchors(path):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('update_toc', REPO_ROOT / 'scripts' / 'update_toc.py')
+        toc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(toc)
+        found, fenced = set(), False
+        for line in path.read_text(encoding='utf-8').splitlines():
+            if line.lstrip().startswith('```'):
+                fenced = not fenced
+            match = None if fenced else re.match(r'^#{1,6}\s+(.*?)\s*#*\s*$', line)
+            if match:
+                found.add(toc.slug(re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', match.group(1))))
+        return found
+
+    def test_relative_links_and_anchors_resolve(self):
+        documents = [REPO_ROOT / name for name in ('README.md', 'AGENTS.md', 'THIRD_PARTY_NOTICES.md', 'NOTICE')]
+        documents += sorted((REPO_ROOT / 'docs').rglob('*.md')) + sorted((REPO_ROOT / 'tests').glob('*.md'))
+        problems = []
+        for document in documents:
+            fenced = False
+            for number, line in enumerate(document.read_text(encoding='utf-8').splitlines(), 1):
+                if line.lstrip().startswith('```'):
+                    fenced = not fenced
+                if fenced:
+                    continue
+                for target in re.findall(r'(?<!\!)\[[^\]]*\]\(([^)\s]+)\)', line):
+                    if re.match(r'^(https?:|mailto:)', target):
+                        continue
+                    name, _, anchor = target.partition('#')
+                    path = (document.parent / name).resolve() if name else document
+                    where = f'{document.relative_to(REPO_ROOT)}:{number} -> {target}'
+                    if not path.exists():
+                        problems.append(where + ' (missing file)')
+                    elif anchor and path.suffix == '.md' and anchor not in self.anchors(path):
+                        problems.append(where + ' (missing heading)')
+        self.assertEqual(problems, [])
+
+    def test_every_install_guide_is_linked_from_the_readme(self):
+        readme = (REPO_ROOT / 'README.md').read_text()
+        for guide in sorted((REPO_ROOT / 'docs' / 'install').glob('*.md')):
+            self.assertIn(f'docs/install/{guide.name}', readme)
+        self.assertIn('docs/troubleshooting.md', readme)
+
+
 if __name__ == '__main__':
     unittest.main()
