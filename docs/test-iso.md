@@ -102,6 +102,8 @@ What it does **not** defend against, so you can judge the risk:
 - **Open network.** With **Network: Open** the machine can reach your LAN and the internet exactly as the server can. It is off by default and asks for confirmation.
 - **Resource use.** A machine uses the CPU and memory you give it for as long as it runs. The time limit and the one-at-a-time rule bound this.
 
+**How far this has been tested:** BIOS and UEFI boots to a running kernel under the full sandbox (read-only container, dropped capabilities, `nobody`, seccomp, isolated network) with an Alpine netboot ISO, in software emulation. Not yet tested: Windows and Proxmox ISOs, Network: Open, the SMB forward, mouse input, and probing the isolated network from inside the guest (the QEMU flags are checked by unit tests and on the running process, but a guest-side reachability test has not been run).
+
 Passing `/dev/kvm` into the container (or a Proxmox container) is safe within this design: only the unprivileged QEMU process uses it, and it is how hardware acceleration works. KVM is a long-standing, widely used and heavily reviewed interface, but it is also kernel code; if you do not want it exposed, leave it out and the machine runs, slowly, without it.
 
 If your host cannot run QEMU's syscall sandbox (very old kernels or a restrictive container profile), the machine fails to start with a message that says so. You can then set `OLLY_PXE_VM_SANDBOX=off` to turn that one layer off; the page then shows a warning. Prefer fixing the host.
