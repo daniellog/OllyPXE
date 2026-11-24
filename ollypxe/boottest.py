@@ -56,9 +56,14 @@ EXPECTED_TEXT = {
     'clonezilla-live': ('clonezilla', 'nchc', 'drbl'),
 }
 FATAL_TEXT = ('kernel panic', 'dracut emergency shell', 'emergency shell', 'not syncing')
-# iPXE echoes the URLs it fetches, which name the distribution long before anything has booted; OCR garbles them
-# ("nttp", "bootf iles"), so they are recognised by shape.
-IPXE_PROGRESS = re.compile(r'tt[pq]s?:|://|:1\d{4}|\.\.\.|\.ipx|bootf\s*iles|\.\s*ok\s*$')
+# Everything iPXE itself prints (its banner, the NIC and DHCP lines, the URLs it fetches). It names the distribution long
+# before anything has booted, and OCR garbles it ("nttp", "bootf iles"), so lines are recognised by their shape and all
+# discarded: only what is left can be the guest.
+IPXE_LINE = re.compile(
+    r'tt[pq]s?:|://|:1\d{4}|\.\.\.|\.ipx|bootf\s*iles|\.\s*ok\s*$|ipxe|net\d:|configuring|undi\b|pxe|tftp|next server|filename:|features:|link:up|free base memory|initialising'
+)
+# What a kernel or initramfs prints that iPXE never does.
+GUEST_TEXT = ('linux version', 'run /init', 'initramfs', 'kernel command line', 'starting systemd', 'systemd[1]', 'loading, please wait', 'login:', 'booting the kernel')
 
 _LOCK = threading.RLock()
 TESTS = {}      # id -> BootTest, newest last
@@ -353,13 +358,14 @@ def _valid_ip(text):
 # --- the worker --------------------------------------------------------------------------------------------------
 
 def expected_words(test):
-    words = set(EXPECTED_TEXT.get(test.kind, ()))
+    words = set(EXPECTED_TEXT.get(test.kind, ())) | set(GUEST_TEXT)
     words.update(w for w in re.findall(r'[a-z]{4,}', test.title.lower()) if w not in ('live', 'desktop', 'server', 'edition', 'install', 'installer', 'netinst'))
     return words
 
 
 def guest_text(ocr_text):
-    return '\n'.join(line for line in ocr_text.lower().splitlines() if not IPXE_PROGRESS.search(line))
+    """The screen with iPXE's own lines removed."""
+    return '\n'.join(line for line in ocr_text.lower().splitlines() if not IPXE_LINE.search(line))
 
 
 def ocr(png):

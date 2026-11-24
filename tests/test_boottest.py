@@ -239,6 +239,27 @@ class VerdictTests(BootTestCase):
         self.wait_for(lambda: test.state == 'failed')
         self.assertIn('fatal error', test.message)
 
+    def test_a_screen_that_is_still_ipxe_is_not_a_booted_guest(self):
+        """The real console of a virtual machine part-way through downloading its initrd (seen in a live run)."""
+        screen = """net0: 52:54:00:12:34:56 using virtio-net on 0000:00:03.0 (open)
+  [Link:up, TX:0 TXE:0 RX:0 RXE:0]
+Configuring (net0 52:54:00:12:34:56)...... ok
+Next server: 10.0.2.2
+Filename: undionly.kpxe
+tftp://10.0.2.2/undionly.kpxe... ok
+undionly.kpxe : 83885 bytes [PXE-NBP]
+PXE->EB: !PXE at 9C48:0720, entry point at 9C48:0160
+iPXE initialising devices...
+iPXE 2.0.0+ (g65450) -- Open Source Network Boot Firmware -- https://ipxe.org
+Features: DNS HTTP iSCSI TFTP AoE ELF MBOOT PXE bzImage Menu PXEXT
+http://10.0.2.2:16001/boot/alpine-demo.ipxe... ok
+http://10.0.2.2:16001/bootfiles/alpine-demo/initrd... 89%"""
+        test = BootTestStub('Alpine demo kernel', 'archiso')
+        self.assertEqual(boottest.guest_text(screen).strip(), '', 'nothing on this screen came from the guest')
+        self.assertFalse(any(w in boottest.guest_text(screen) for w in boottest.expected_words(test)))
+        booted = screen + '\n[    0.000000] Linux version 6.6.8-0-virt (buildozer@build)\nRun /init as init process'
+        self.assertTrue(any(w in boottest.guest_text(booted) for w in boottest.expected_words(test)))
+
     def test_ipxe_progress_lines_are_not_mistaken_for_a_booted_guest(self):
         test = BootTestStub('Ubuntu Desktop', 'linux-casper')
         screen = 'nttp://192.0.2.10:16001/boot/ubuntu-24-04.ipxe... ok\nnttp://192.0.2.10:16001/bootf iles/ubuntu/vml inuz... ok'
