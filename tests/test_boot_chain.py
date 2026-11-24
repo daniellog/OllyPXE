@@ -408,7 +408,10 @@ class InfrastructureContractTests(unittest.TestCase):
         embed = (REPO_ROOT / 'ipxe' / 'embed.ipxe').read_text().splitlines()
         self.assertEqual(embed[0], '#!ipxe')
         self.assertIn('dhcp || shell', embed)
-        self.assertTrue(any(re.fullmatch(r'chain http://(\$\{next-server\}|[\w.-]+):\d+/boot\.ipxe \|\| shell', line) for line in embed), embed)
+        chain = [line for line in embed if line.startswith('chain ')]
+        self.assertEqual(len(chain), 1, embed)
+        # proxy-DHCP clients get the server from the proxy offer; plain DHCP clients from next-server
+        self.assertRegex(chain[0], r'^chain http://\$\{proxydhcp/next-server\}:16001/boot\.ipxe \|\| chain http://\$\{next-server\}:16001/boot\.ipxe \|\| shell$')
 
 
 if __name__ == '__main__':

@@ -101,6 +101,7 @@ from ollypxe.db import (
     record_boot,
     record_kernel_log,
     set_user_enabled,
+    setup_needed,
     valid_password,
     valid_username,
 )

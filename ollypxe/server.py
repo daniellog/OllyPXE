@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import ollypxe.tasks as tasks
 import ollypxe.web as web
-from ollypxe import config
+from ollypxe import config, diagnostics
 from ollypxe.adapters import boot_script, casper_cifs_hook_cpio, dracut_cifs_hook_cpio, grub_config, winpe_startup_script
 from ollypxe.db import (
     AUTH_FAIL_DEBOUNCE_SEC,
@@ -34,6 +34,7 @@ from ollypxe.db import (
     change_own_password,
     change_password,
     clear_auth_failures,
+    complete_setup,
     create_session,
     create_user,
     current_user,
@@ -46,6 +47,7 @@ from ollypxe.db import (
     record_boot,
     record_kernel_log,
     set_user_enabled,
+    setup_needed,
     valid_password,
 )
 from ollypxe.menu import DISPLAY_MODES, boot_menu
@@ -302,10 +304,11 @@ class App(BaseHTTPRequestHandler):
     def reply_error_json(self, exc, status=400):
         self.reply_json(status, {'error': str(exc)})
 
-    def redirect(self, location, cookie):
+    def redirect(self, location, cookie=None):
         self.send_response(303)
         self.send_header('Location', location)
-        self.send_header('Set-Cookie', cookie)
+        if cookie is not None:
+            self.send_header('Set-Cookie', cookie)
         self.send_header('Content-Length', '0')
         self.end_headers()
 
@@ -617,11 +620,24 @@ class App(BaseHTTPRequestHandler):
         if self.auth():
             self.reply_json(200, load_catalog())
 
+    def get_diagnostics(self):
+        if self.auth():
+            self.reply_json(200, diagnostics.collect())
+
     def get_driver_catalog(self):
         if self.auth():
             self.reply_json(200, driver_catalog_status())
 
+    def get_setup(self):
+        if not setup_needed():
+            self.redirect('/')
+            return
+        self.reply(200, web.render_setup(), 'text/html; charset=utf-8')
+
     def get_index(self):
+        if setup_needed():
+            self.redirect('/setup')
+            return
         if not self.auth(browser=True):
             return
         csrf = None
@@ -644,8 +660,10 @@ class App(BaseHTTPRequestHandler):
         '/api/settings': get_settings,
         '/api/users': get_users,
         '/api/catalog': get_catalog,
+        '/api/diagnostics': get_diagnostics,
         '/api/drivers/catalog': get_driver_catalog,
         '/': get_index,
+        '/setup': get_setup,
         **dict.fromkeys(STATIC_IMAGES, get_static_image),
     }
     GET_PREFIX = (
@@ -702,6 +720,34 @@ class App(BaseHTTPRequestHandler):
             self.reply(401, self.login_page('Invalid username or password'), 'text/html; charset=utf-8')
             return
         clear_auth_failures(ip, username)
+        self.redirect('/', self.cookie(create_session(user), SESSION_TTL))
+
+    def post_setup(self):
+        form = self.form_body(4096)
+        if form is None:
+            return
+        if not setup_needed():
+            self.redirect('/')
+            return
+        ip = self.client_ip
+        if auth_locked(ip):
+            self.send_error(429, 'Too many failed attempts')
+            return
+        field = lambda name: form.get(name, [''])[0]  # noqa: E731
+
+        def again(message):
+            self.reply(400, web.render_setup('<p class=err>' + html.escape(message) + '</p>'), 'text/html; charset=utf-8')
+
+        if field('password') != field('confirm'):
+            again('The two passwords do not match')
+            return
+        try:
+            user = complete_setup(field('token'), field('username'), field('password'))
+        except ValueError as exc:
+            record_auth_failure(ip)
+            again(str(exc))
+            return
+        LOG.info('First-run setup completed: administrator %s created from %s', user['username'], ip)
         self.redirect('/', self.cookie(create_session(user), SESSION_TTL))
 
     def post_logout(self):
@@ -898,6 +944,7 @@ class App(BaseHTTPRequestHandler):
 
     POST_PUBLIC = {
         '/login': post_login,
+        '/setup': post_setup,
         '/logout': post_logout,
         '/api/account/password': post_account_password,
         '/api/boots/log': post_client_log,

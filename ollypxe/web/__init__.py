@@ -8,6 +8,7 @@ STATIC_DIR = WEB_DIR / "static"
 
 _INDEX_TEMPLATE = None
 _LOGIN_TEMPLATE = None
+_SETUP_TEMPLATE = None
 _STYLE_CSS = None
 _APP_JS = None
 
@@ -31,6 +32,13 @@ def render_login(message: str = "") -> str:
     if _LOGIN_TEMPLATE is None:
         _LOGIN_TEMPLATE = (TEMPLATES_DIR / "login.html").read_text(encoding="utf-8")
     return _LOGIN_TEMPLATE.replace("{{ MESSAGE }}", message)
+
+
+def render_setup(message: str = "") -> str:
+    global _SETUP_TEMPLATE
+    if _SETUP_TEMPLATE is None:
+        _SETUP_TEMPLATE = (TEMPLATES_DIR / "setup.html").read_text(encoding="utf-8")
+    return _SETUP_TEMPLATE.replace("{{ MESSAGE }}", message)
 
 
 def render_index(rows_html: str, catalog_rows_html: str, driver_catalog_rows_html: str) -> str:

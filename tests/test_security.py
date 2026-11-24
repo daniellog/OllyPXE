@@ -78,7 +78,8 @@ class SecurityTests(unittest.TestCase):
                 self.assertEqual(dict(headers).get('Content-Type'), mime)
                 self.assertTrue(body.startswith(magic))
                 self.assertLess(len(body), 100 * 1024, 'icons must be small; they are fetched by every page load')
-        login = self.request('/')[2].decode()
+        with mock.patch.object(pxe, 'setup_needed', return_value=False):
+            login = self.request('/')[2].decode()
         for href in ('/favicon.ico', '/favicon.png', '/apple-touch-icon.png'):
             self.assertIn(f'href={href}', login)
 
@@ -94,6 +95,7 @@ class SecurityTests(unittest.TestCase):
                  mock.patch.object(pxe, 'profiles', return_value=[]), \
                  mock.patch.object(pxe, 'metadata', return_value={}), \
                  mock.patch.object(pxe, 'kick_scan'), \
+                 mock.patch.object(pxe, 'setup_needed', return_value=False), \
                  mock.patch.object(pxe.App, 'auth', return_value=True):
                 page = urlopen(self.base + '/').read().decode()
         self.assertNotIn('<img src=x onerror=alert(1)>', page)

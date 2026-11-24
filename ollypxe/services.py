@@ -110,13 +110,14 @@ def render_dnsmasq(root, host, proxy, interface=''):
             f'dhcp-range={host},proxy',
             'log-dhcp',
             'dhcp-match=set:ipxe,175',
-            'pxe-prompt="OllyPXE",1',
-            f'pxe-service=tag:ipxe,x86PC,"OllyPXE",{STUB_NAME.rsplit(".", 1)[0]}',
-            f'pxe-service=tag:ipxe,X86-64_EFI,"OllyPXE",{STUB_NAME.rsplit(".", 1)[0]}',
-            f'pxe-service=tag:ipxe,BC_EFI,"OllyPXE",{STUB_NAME.rsplit(".", 1)[0]}',
-            'pxe-service=tag:!ipxe,x86PC,"OllyPXE (BIOS)",undionly',
-            'pxe-service=tag:!ipxe,X86-64_EFI,"OllyPXE (UEFI)",ipxe',
-            'pxe-service=tag:!ipxe,BC_EFI,"OllyPXE (UEFI)",ipxe',
+            'pxe-prompt="OllyPXE",0',
+            '# File names keep their extension: dnsmasq only appends ".0" to names without a dot.',
+            f'pxe-service=tag:ipxe,x86PC,"OllyPXE",{STUB_NAME}',
+            f'pxe-service=tag:ipxe,X86-64_EFI,"OllyPXE",{STUB_NAME}',
+            f'pxe-service=tag:ipxe,BC_EFI,"OllyPXE",{STUB_NAME}',
+            'pxe-service=tag:!ipxe,x86PC,"OllyPXE (BIOS)",undionly.kpxe',
+            'pxe-service=tag:!ipxe,X86-64_EFI,"OllyPXE (UEFI)",ipxe.efi',
+            'pxe-service=tag:!ipxe,BC_EFI,"OllyPXE (UEFI)",ipxe.efi',
         ]
     return '\n'.join(lines) + '\n'
 

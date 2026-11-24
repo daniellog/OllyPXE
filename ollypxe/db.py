@@ -38,6 +38,7 @@ KERNEL_LOG_LIMIT = (3000, 60)
 KERNEL_LOG_MAX_CHARS = 4096
 RATE_BUCKETS = {}
 
+SETUP_CODE_FILE = 'first-run-code'
 _DUMMY_SALT = b'\x00' * 16
 _SCHEMA_READY = set()
 
@@ -254,6 +255,41 @@ def valid_username(username):
 
 def valid_password(password):
     return isinstance(password, str) and 12 <= len(password.encode()) <= 256
+
+
+def setup_needed():
+    """True on a fresh install: no bootstrap password in the environment and no admin account yet."""
+    if PASSWORD:
+        return False
+    with auth_db() as connection:
+        return enabled_admin_count(connection) == 0
+
+
+def setup_token():
+    """The one-time code that proves a person with access to the host (or its logs) is doing the first setup."""
+    path = AUTH_DB.parent / SETUP_CODE_FILE
+    with LOCK:
+        try:
+            return path.read_text(encoding='utf-8').strip()
+        except FileNotFoundError:
+            pass
+        token = secrets.token_urlsafe(9)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+            handle.write(token + '\n')
+        return token
+
+
+def complete_setup(token, username, password):
+    """Create the first administrator. Raises ValueError with a message that is safe to show."""
+    if not setup_needed():
+        raise ValueError('Setup has already been completed')
+    if not hmac.compare_digest(token.strip().encode(), setup_token().encode()):
+        raise ValueError('That setup code is not right. Look in the container log for the line starting "Setup code".')
+    create_user(username, password, 'admin', bootstrap=True)
+    (AUTH_DB.parent / SETUP_CODE_FILE).unlink(missing_ok=True)
+    return {'username': username, 'role': 'admin', 'bootstrap': False}
 
 
 def password_hash(password, salt):

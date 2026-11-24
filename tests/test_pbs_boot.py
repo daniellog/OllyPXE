@@ -179,7 +179,7 @@ class BootTests(unittest.TestCase):
             imported = {'kind': 'generic-iso', 'slug': 'x', 'filename': 'x.iso', 'title': 'x', 'enabled': True}
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
-            with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'profiles', return_value=[imported]), patch.object(pxe, 'iso_names', return_value=['x.iso', 'y.iso']), patch.object(pxe, 'metadata', return_value={}), patch.object(pxe, 'kick_scan'), patch.object(pxe.App, 'auth', return_value=True):
+            with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'profiles', return_value=[imported]), patch.object(pxe, 'iso_names', return_value=['x.iso', 'y.iso']), patch.object(pxe, 'metadata', return_value={}), patch.object(pxe, 'kick_scan'), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'setup_needed', return_value=False):
                 thread.start()
                 try:
                     page = urlopen(f'http://127.0.0.1:{server.server_port}/').read().decode()
@@ -203,7 +203,7 @@ class BootTests(unittest.TestCase):
             meta = {'Win11.iso': {'adapter': 'windows', 'os': 'Windows 11'}, 'debian.iso': {'adapter': 'debian-casper', 'os': 'Debian'}}
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
-            with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'profiles', return_value=[]), patch.object(pxe, 'iso_names', return_value=['Win11.iso', 'debian.iso']), patch.object(pxe, 'metadata', return_value=meta), patch.object(pxe, 'kick_scan'), patch.object(pxe.App, 'auth', return_value=True):
+            with patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'profiles', return_value=[]), patch.object(pxe, 'iso_names', return_value=['Win11.iso', 'debian.iso']), patch.object(pxe, 'metadata', return_value=meta), patch.object(pxe, 'kick_scan'), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'setup_needed', return_value=False):
                 thread.start()
                 try:
                     page = urlopen(f'http://127.0.0.1:{server.server_port}/').read().decode()
@@ -245,7 +245,7 @@ class BootTests(unittest.TestCase):
                 zf.writestr('pkg/mydrv.sys', 'x')
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
-            with patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
+            with patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'setup_needed', return_value=False), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
                 thread.start()
                 try:
                     base = f'http://127.0.0.1:{server.server_port}'
@@ -280,7 +280,7 @@ class BootTests(unittest.TestCase):
 
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
-            with patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
+            with patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'setup_needed', return_value=False), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
                 thread.start()
                 try:
                     base = f'http://127.0.0.1:{server.server_port}'
@@ -343,7 +343,7 @@ class BootTests(unittest.TestCase):
             catalog_file = root / 'driver_catalog.json'
             server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
-            with patch.object(pxe, 'ROOT', root), patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe, 'DRIVER_CATALOG_FILE', catalog_file), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
+            with patch.object(pxe, 'ROOT', root), patch.object(pxe, 'ISOS', isos), patch.object(pxe, 'DRIVERS', drivers), patch.object(pxe, 'DRIVER_CATALOG_FILE', catalog_file), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'setup_needed', return_value=False), patch.object(pxe.App, 'admin', return_value=True), patch.object(pxe.App, 'csrf', return_value=True):
                 thread.start()
                 try:
                     base = f'http://127.0.0.1:{server.server_port}'
@@ -399,7 +399,7 @@ class BootTests(unittest.TestCase):
         profile = {'kind': 'pbs-native', 'slug': 'pbs', 'filename': 'pbs.iso', 'title': 'PBS', 'enabled': True}
         server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
-        with patch.object(pxe, 'profiles', return_value=[profile]), patch.object(pxe, 'iso_names', return_value=[]), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'SETTINGS', __import__('pathlib').Path(__import__('tempfile').mkdtemp()) / 'settings.json'):
+        with patch.object(pxe, 'profiles', return_value=[profile]), patch.object(pxe, 'iso_names', return_value=[]), patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'setup_needed', return_value=False), patch.object(pxe, 'SETTINGS', __import__('pathlib').Path(__import__('tempfile').mkdtemp()) / 'settings.json'):
             thread.start()
             try:
                 base = f'http://127.0.0.1:{server.server_port}'
@@ -476,7 +476,7 @@ class BootTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(pxe, 'profiles', return_value=[profile]), \
              patch.object(pxe, 'iso_names', return_value=[]), \
-             patch.object(pxe.App, 'auth', return_value=True), \
+             patch.object(pxe.App, 'auth', return_value=True), patch.object(pxe, 'setup_needed', return_value=False), \
              patch.object(pxe, 'SETTINGS', Path(directory) / 'settings.json'):
             (Path(directory) / 'settings.json').write_text(json.dumps(custom_settings))
             thread.start()

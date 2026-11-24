@@ -2,11 +2,13 @@
 """OllyPXE entry point: HTTP boot server, ISO catalogue and netconsole listener."""
 import logging
 import os
+import signal
 import threading
 from http.server import ThreadingHTTPServer
 
+from ollypxe import services
 from ollypxe.config import HOST, HOST_CONFIGURED, PORT
-from ollypxe.db import PASSWORD
+from ollypxe.db import PASSWORD, setup_needed, setup_token
 from ollypxe.detector import SCAN_VERSION
 from ollypxe.server import App, start_netconsole
 from ollypxe.tasks import ISOS, ROOT, iso_names, kick_scan, metadata, refresh_catalog_loop
@@ -17,16 +19,26 @@ def main():
     logging.basicConfig(level=getattr(logging, level, logging.INFO), format='%(levelname)s %(message)s')
     if not HOST_CONFIGURED:
         logging.getLogger('olly-pxe').warning('OLLY_PXE_HOST is not set; generated boot scripts will point clients at %s', HOST)
-    if PASSWORD in ('', 'change-me-on-the-host'):
-        logging.getLogger('olly-pxe').warning('OLLY_PXE_PASSWORD is unset or still the example value; set a real bootstrap password')
+    log = logging.getLogger('olly-pxe')
+    if PASSWORD == 'change-me-on-the-host':  # noqa: S105
+        log.warning('OLLY_PXE_PASSWORD is still the example value; set a real bootstrap password or remove it to use first-run setup')
     ROOT.mkdir(parents=True, exist_ok=True)
     ISOS.mkdir(parents=True, exist_ok=True)
+    if setup_needed():
+        log.warning('First-run setup: open http://%s:%s/ and enter this code to create the administrator account.', HOST, PORT)
+        log.warning('Setup code: %s', setup_token())
+    services.start_all(ROOT, ISOS)
     for name in iso_names():
         if metadata().get(name, {}).get('scan_version') != SCAN_VERSION:
             kick_scan(name)
     threading.Thread(target=refresh_catalog_loop, daemon=True).start()
     start_netconsole()
-    ThreadingHTTPServer(('0.0.0.0', PORT), App).serve_forever()  # nosec B104  # noqa: S104
+    server = ThreadingHTTPServer(('0.0.0.0', PORT), App)  # nosec B104  # noqa: S104
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+    try:
+        server.serve_forever()
+    finally:
+        services.stop_all()
 
 
 if __name__ == '__main__':

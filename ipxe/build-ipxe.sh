@@ -5,8 +5,8 @@
 # Produces build/undionly.kpxe (legacy BIOS), build/ipxe.efi (x86-64 UEFI),
 # and build/snponly.efi (UEFI Simple Network Protocol only),
 # each with an embedded script so clients chain the OllyPXE menu. By default that is
-# ipxe/embed.ipxe: http://${next-server}:16001/boot.ipxe, i.e. the DHCP next-server
-# (option 66) on the default port. Set OLLY_PXE_BOOT_URL to bake in a different URL,
+# ipxe/embed.ipxe: http://<server>:16001/boot.ipxe, where <server> is the proxy-DHCP
+# next-server when there is one, otherwise the DHCP next-server (option 66). Set OLLY_PXE_BOOT_URL to bake in a different URL,
 # e.g. OLLY_PXE_BOOT_URL=http://pxe.example.net:16001/boot.ipxe
 #
 # CONSOLE_FRAMEBUFFER is re-enabled for BIOS (it is #undef'd by default in
