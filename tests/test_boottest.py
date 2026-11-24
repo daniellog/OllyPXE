@@ -154,6 +154,27 @@ class VerdictTests(BootTestCase):
         self.assertIn('could not be observed', test.message)
         self.wait_for(lambda: self.fake.stopped and boottest._ACTIVE is None)  # cleanup follows the verdict
 
+    def test_an_unreadable_screen_does_not_fail_a_delivered_boot(self):
+        self.fake.screenshots = True
+        self.fake.screenshot = lambda: b'\x89PNG fake'
+        with mock.patch.object(boottest, 'ocr_available', return_value=True), mock.patch.object(boottest, 'ocr', return_value=''), \
+                mock.patch.object(boottest, 'CONFIRM_SECONDS', 0.3):
+            test = self.begin()
+            self.client(LAN, ('select', 'Ubuntu', 'Profile'), ('transfer', 'ubuntu', 'kernel/vmlinuz'))
+            self.wait_for(lambda: test.state == 'passed')
+        self.assertEqual(test.level, 'delivered')
+        self.assertIn('not recognised', test.message)
+        self.assertIsNotNone(test.screen, 'the screenshot is still available to look at')
+
+    def test_a_readable_screen_upgrades_the_result_to_booted(self):
+        self.fake.screenshots = True
+        self.fake.screenshot = lambda: b'\x89PNG fake'
+        with mock.patch.object(boottest, 'ocr_available', return_value=True), mock.patch.object(boottest, 'ocr', return_value='Starting systemd-udevd\nUbuntu 24.04'):
+            test = self.begin()
+            self.client(LAN, ('select', 'Ubuntu', 'Profile'), ('transfer', 'ubuntu', 'kernel/vmlinuz'))
+            self.wait_for(lambda: test.state == 'passed')
+        self.assertEqual(test.level, 'booted')
+
     def test_kernel_messages_prove_the_guest_started(self):
         test = self.begin()
         self.client(LAN, ('select', 'Ubuntu', 'Profile'), ('transfer', 'ubuntu', 'kernel/vmlinuz'))

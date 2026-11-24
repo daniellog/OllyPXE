@@ -40,8 +40,8 @@ A test finishes with one of these results:
 | Result | Meaning |
 | :--- | :--- |
 | **Passed (booted)** | The machine fetched every boot file **and** the guest is running: its screen showed the installer or live system, or it sent kernel messages back. |
-| **Passed (delivered)** | The machine fetched every boot file, but the server could not see what happened afterwards. This is the strongest result available without screen text recognition, and it proves the network side of the boot works. |
-| **Failed** | The machine stopped at a named step (the message says which), never appeared, or showed a kernel panic. |
+| **Passed (delivered)** | The machine fetched every boot file, but the guest itself could not be confirmed: either the server cannot see its screen, or the screen showed nothing recognisable within three minutes (many kernels print nothing to the display, especially under UEFI). It proves the network side of the boot works, and the screenshot is there for you to look at. |
+| **Failed** | The machine stopped at a named step (the message says which), never appeared, or its screen showed a kernel panic. |
 
 The test does not install the operating system. Nor does it test your router's DHCP settings or the built-in TFTP server: a virtual machine gets its first boot file from a private network. Use **Network setup** for those, or the "machine I will power on" method to test the full path with real hardware.
 
@@ -60,7 +60,7 @@ Notes:
 - **Speed.** With `/dev/kvm` a Linux installer is on screen in under a minute. Without it QEMU emulates the processor in software and boots take several minutes (Windows is very slow). The page shows a note when `/dev/kvm` is missing. Inside a Proxmox container, an Unraid container or a virtual machine you may need to enable nested virtualisation or device access for `/dev/kvm`.
 - **Memory.** Windows gets 4 GB and Proxmox VE 8 GB by default (it needs that much to load its installer into memory); everything else gets 2 GB. Make sure the server has that much free.
 - **UEFI** needs the `ovmf` firmware package; legacy BIOS works with QEMU alone.
-- **Screen text** needs `tesseract`. Without it the screenshot is still shown, but the result stops at "delivered".
+- **Screen text** needs `tesseract`. Without it the screenshot is still shown, but the best result is "delivered".
 
 ### Steps
 

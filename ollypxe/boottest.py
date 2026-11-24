@@ -32,6 +32,7 @@ LOG = logging.getLogger('olly-pxe')
 
 POLL_SECONDS = 2.0
 SETTLE_SECONDS = 20.0       # no new requests for this long after the boot files arrived: the delivery is complete
+CONFIRM_SECONDS = 180.0     # how long a readable screen gets to confirm the guest started before delivery alone is the verdict
 SCREENSHOT_SECONDS = 4.0
 OCR_SECONDS = 10.0
 DEFAULT_TIMEOUT = 600
@@ -361,12 +362,14 @@ def _verdict(test, provider, timed_out):
         return 'failed', 'The guest reported a fatal error (see the screenshot).', None
     if test.required_done():
         can_confirm = provider.screenshots and ocr_available()
-        quiet = time.time() - (test.last_event_at or time.time()) >= SETTLE_SECONDS
-        if not can_confirm and quiet:
+        quiet_for = time.time() - (test.last_event_at or time.time())
+        if not can_confirm and quiet_for >= SETTLE_SECONDS:
             return 'passed', 'Every boot file was delivered. The guest itself could not be observed (no screen text check available).', 'delivered'
+        if can_confirm and (quiet_for >= CONFIRM_SECONDS or timed_out):
+            # Server evidence is the verdict; a screen we cannot read (many kernels print nothing to the display) only
+            # means the guest could not be confirmed, not that the boot failed.
+            return 'passed', 'Every boot file was delivered. The installer screen was not recognised, so the guest start is unconfirmed (see the screenshot).', 'delivered'
         if timed_out:
-            if can_confirm:
-                return 'failed', 'Boot files were delivered but the installer screen was never recognised (see the screenshot).', 'delivered'
             return 'passed', 'Every boot file was delivered. The guest itself could not be observed.', 'delivered'
     if timed_out:
         missing = [m['text'] for m in test.milestones() if not m['done'] and m['key'] != 'guest']
