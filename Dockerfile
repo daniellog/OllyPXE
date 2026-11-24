@@ -10,7 +10,7 @@ ARG PYTHON_IMAGE=python:3.13-slim-bookworm@sha256:c3f3ace1c09d3d90cb79b17c6a1037
 # --- Stage 1: build the iPXE boot files (x86 firmware, whatever architecture the image is for) ---------
 FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS ipxe
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git make gcc binutils perl liblzma-dev ca-certificates \
+ && apt-get install -y --no-install-recommends git make gcc libc6-dev binutils perl liblzma-dev ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY ipxe/ /src/ipxe/
 ENV OLLY_PXE_BUILD_DIR=/out \

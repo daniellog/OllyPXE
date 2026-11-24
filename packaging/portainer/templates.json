@@ -1,0 +1,34 @@
+{
+  "version": "3",
+  "templates": [
+    {
+      "type": 3,
+      "title": "OllyPXE",
+      "description": "Network boot server: install Windows, Linux and rescue tools on any computer over the network, no USB stick needed.",
+      "note": "Linux hosts only (the container uses host networking so PXE clients can reach it). After it starts, open <code>http://&lt;host&gt;:16001/</code> and enter the setup code from the container's log. Set <b>Answer PXE clients automatically</b> to <i>Yes</i> if you do not want to change your router's settings.",
+      "categories": ["Networking", "Tools"],
+      "platform": "linux",
+      "logo": "https://raw.githubusercontent.com/daniellog/OllyPXE/main/assets/favicon.png",
+      "repository": {
+        "url": "https://github.com/daniellog/OllyPXE",
+        "stackfile": "docker-compose.yml"
+      },
+      "env": [
+        {
+          "name": "OLLY_PXE_PROXY_DHCP",
+          "label": "Answer PXE clients automatically (proxy DHCP)",
+          "description": "Yes lets OllyPXE tell booting computers where to go alongside your router. No means your router must send the boot options.",
+          "select": [
+            { "text": "No (my router sends the boot options)", "value": "off", "default": true },
+            { "text": "Yes (no router changes needed)", "value": "on" }
+          ]
+        },
+        {
+          "name": "OLLY_PXE_HOST",
+          "label": "This server's IP address",
+          "description": "Leave empty to detect it automatically."
+        }
+      ]
+    }
+  ]
+}

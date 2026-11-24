@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>OllyPXE</Name>
+  <Repository>ghcr.io/daniellog/ollypxe:latest</Repository>
+  <Registry>https://github.com/daniellog/OllyPXE/pkgs/container/ollypxe</Registry>
+  <Network>br0</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/daniellog/OllyPXE/issues</Support>
+  <Project>https://github.com/daniellog/OllyPXE</Project>
+  <Overview>Network boot server: start installers, rescue tools and live systems on any computer over the network, no USB stick needed. Choose an ISO in the web page and PXE-boot Windows, Linux and more, on both BIOS and UEFI machines.&#13;
+&#13;
+IMPORTANT: give this container its own IP address (Network type "br0" or a custom network), which is what the template does. Unraid itself already uses ports 445 (file sharing) and 80, and PXE needs its own TFTP and file share.&#13;
+&#13;
+First start: open the WebUI and enter the setup code shown in the container's log (click the container icon, then Logs) to create your administrator account. Then, either set your router's network boot options to the container's address (shown on the "Network setup" page), or set "Answer PXE clients automatically" to on.</Overview>
+  <Category>Network:Other Tools:</Category>
+  <WebUI>http://[IP]:[PORT:16001]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/daniellog/OllyPXE/main/packaging/unraid/olly-pxe.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/daniellog/OllyPXE/main/assets/favicon.png</Icon>
+  <ExtraParams>--cap-add=NET_ADMIN --cap-add=NET_RAW --cap-add=NET_BIND_SERVICE --security-opt no-new-privileges:true</ExtraParams>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Data" Target="/var/lib/olly-pxe" Default="/mnt/user/appdata/olly-pxe" Mode="rw" Description="Settings, boot menu, boot files and extracted Windows media." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/olly-pxe</Config>
+  <Config Name="ISO library" Target="/mnt/isos" Default="/mnt/user/isos" Mode="rw" Description="Folder holding your ISO files." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/isos</Config>
+  <Config Name="Answer PXE clients automatically (proxy DHCP)" Target="OLLY_PXE_PROXY_DHCP" Default="off|on" Mode="" Description="Set to on to let OllyPXE tell booting computers where to go, so your router needs no changes. Leave off if your router already hands out boot options." Type="Variable" Display="always" Required="false" Mask="false">off</Config>
+  <Config Name="Server address" Target="OLLY_PXE_HOST" Default="" Mode="" Description="This container's IP address, if it is not detected correctly. Leave empty normally." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Windows file share" Target="OLLY_PXE_SMB" Default="auto|on|off" Mode="" Description="Share used to install Windows. auto turns it on unless another file share is already on this address." Type="Variable" Display="advanced" Required="false" Mask="false">auto</Config>
+</Container>
