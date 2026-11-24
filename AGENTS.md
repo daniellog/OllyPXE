@@ -30,8 +30,9 @@ environment variables.
 - **Pre-commit cleanliness**: stage only the files you changed. Inspect `git status` and `git diff` before committing.
 - **No secrets, no site data**: never commit credentials, tokens, private addresses or hostnames. Use the
   reserved documentation addresses (`192.0.2.0/24`) in examples and tests.
-- **Licenses**: do not add code, assets or binaries without a clear open-source license. Record any
-  third-party component in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Licenses**: the project is Apache-2.0 (`LICENSE`). Do not add code, assets or binaries without a clear
+  open-source license, and record any third-party component in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Keep the dedication**: do not remove the note about Olly from `NOTICE` or the end of `README.md`.
 
 ### 2. Dependency philosophy
 - **Zero external pip packages**: `olly_pxe.py` and `ollypxe/*` must use the Python standard library only.

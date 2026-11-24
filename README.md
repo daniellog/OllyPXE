@@ -366,3 +366,27 @@ OllyPXE maintains a strict zero-dependency standard library design for its runti
 | **Ruff** | Python linting and code quality | `ruff check .` |
 | **Gitleaks** | Secret and credential leak detection | `gitleaks detect --no-git` |
 | **Hadolint / Trivy** | Container definition & vulnerability scanning | `hadolint Dockerfile` |
+
+---
+
+## License
+
+OllyPXE's source code is released under the [Apache License 2.0](LICENSE). Third-party components and how
+they are used are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The logo, banner, icons and
+the photographs of Olly are not covered by that license (see [NOTICE](NOTICE)); if you fork this project,
+please replace them with your own artwork.
+
+---
+
+## In memory of Olly
+
+<p align="center">
+  <img src="assets/in-memory-of-olly.jpg" alt="Four photos of Olly: on a beach, a close-up smiling at the camera, running on grass and wearing a bandana on the sand" width="560">
+</p>
+
+OllyPXE is named after Olly, my dog, who passed away in March 2026. I built this for him, and I miss him.
+
+Forks are welcome, and the Apache-2.0 license lets you do almost anything with this code. I would just like to
+ask one thing: **please keep a nod to Olly.** Leave this dedication in your README, or add a line of your own
+crediting him. It also lives in [NOTICE](NOTICE), which the Apache License asks anyone redistributing the
+project to preserve.

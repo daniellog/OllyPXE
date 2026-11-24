@@ -15,6 +15,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY olly_pxe.py ./
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/olly-pxe/
 COPY config/ /app/config/
 COPY ollypxe/ /app/ollypxe/
 COPY assets/ /app/assets/

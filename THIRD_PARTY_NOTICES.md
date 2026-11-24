@@ -1,6 +1,6 @@
 # Third-party software and notices
 
-OllyPXE's own source code is original work. It does not bundle or link against third-party libraries: the
+OllyPXE's own source code is original work, released under the Apache License 2.0 (see `LICENSE` and `NOTICE`). It does not bundle or link against third-party libraries: the
 Python application uses only the standard library, and every other component below is run as a separate
 program (a subprocess or a container service) or fetched at build or test time. This file lists what is
 used, under which license, and whether anything from it is redistributed in this repository.

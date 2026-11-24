@@ -370,6 +370,15 @@ class InfrastructureContractTests(unittest.TestCase):
             )
             self.assertTrue(found, f'docker-compose.yml uses {container_path}, which the Dockerfile does not provide')
 
+    def test_license_and_the_dedication_to_olly_ship_with_the_project(self):
+        self.assertIn('Apache License', (REPO_ROOT / 'LICENSE').read_text())
+        self.assertIn('Version 2.0', (REPO_ROOT / 'LICENSE').read_text())
+        self.assertIn('Olly', (REPO_ROOT / 'NOTICE').read_text(), 'the dedication lives in NOTICE so Apache-2.0 redistributors keep it')
+        readme = (REPO_ROOT / 'README.md').read_text()
+        self.assertIn('In memory of Olly', readme.split('## License')[-1])
+        self.assertTrue((REPO_ROOT / 'assets' / 'in-memory-of-olly.jpg').is_file())
+        self.assertIn('LICENSE NOTICE', (REPO_ROOT / 'Dockerfile').read_text(), 'built images carry the license')
+
     def test_tftp_serves_the_first_stage_binaries_without_competing_dhcp(self):
         conf = (REPO_ROOT / 'config' / 'dnsmasq-pxe.conf').read_text()
         self.assertIn('enable-tftp', conf)
