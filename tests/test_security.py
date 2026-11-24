@@ -537,7 +537,7 @@ class SecurityTests(unittest.TestCase):
     def test_connection_time_guard_blocks_rebinding_to_private_or_loopback(self):
         with mock.patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('127.0.0.1', 80))]), self.assertRaises(OSError):
             pxe._guarded_create_connection(('rebind.example', 80), 1)
-        with mock.patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('192.0.2.1', 80))]), \
+        with mock.patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('10.0.0.1', 80))]), \
              mock.patch.object(pxe, 'ALLOW_PRIVATE_FETCH', False), self.assertRaises(OSError):
             pxe._guarded_create_connection(('lan.example', 80), 1)
         self.assertTrue(pxe._address_blocked(ipaddress.ip_address('::ffff:127.0.0.1')))

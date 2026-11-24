@@ -26,6 +26,34 @@ jobs:
       - name: Verify committed binaries
         run: cd assets && sha256sum -c SHA256SUMS
 
+  qemu-boot:
+    name: QEMU boot (BIOS and UEFI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install QEMU, firmware and the iPXE build toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ipxe-qemu ovmf build-essential liblzma-dev perl git
+      - name: Use KVM when the runner offers it
+        run: if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - name: Cache iPXE build and the guest kernel
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/e2e
+            ~/.cache/olly-pxe
+          key: qemu-boot-${{ hashFiles('ipxe/**', 'tests/e2e/test_qemu_boot.py') }}
+      - name: Build iPXE for the test network
+        run: |
+          if [ ! -f build/e2e/ipxe.efi ] || [ ! -f build/e2e/undionly.kpxe ]; then
+            OLLY_PXE_BOOT_URL=http://10.0.2.2:16001/boot.ipxe OLLY_PXE_BUILD_DIR=build/e2e ./ipxe/build-ipxe.sh
+          fi
+      - name: Boot tests
+        run: OLLY_PXE_E2E=1 python -m unittest tests.e2e.test_qemu_boot -v
+
   lint-and-scan:
     runs-on: ubuntu-latest
     steps:

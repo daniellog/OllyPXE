@@ -16,7 +16,7 @@ The application engine is implemented entirely in the Python standard library—
 
 ```
                       +─────────────────────────────────────────+
-                      |         DHCP Server (e.g. OPNsense)      |
+                      |         Your existing DHCP server         |
                       |   Provides IP + next-server + bootfile   |
                       +────────────────────┬────────────────────+
                                            │
@@ -44,7 +44,7 @@ The application engine is implemented entirely in the Python standard library—
 
 | Stage | Protocol | Endpoint | Description |
 | :--- | :--- | :--- | :--- |
-| **1. DHCP Discovery** | UDP:67/68 | Authoritative DHCP (OPNsense) | Client receives IP address, next-server pointer (`Option 66`), and boot filename (`Option 67`). |
+| **1. DHCP Discovery** | UDP:67/68 | Your DHCP server | Client receives IP address, next-server pointer (`Option 66`), and boot filename (`Option 67`). |
 | **2. iPXE Bootstrap** | TFTP:69 | `olly-pxe-tftp` (`dnsmasq`) | Transfers `ipxe.efi` (UEFI) or `undionly.kpxe` (BIOS) containing embedded script `embed.ipxe`. |
 | **3. Menu & Assets** | HTTP:16001 | `olly-pxe` (Python core) | Loads graphical console background, menu definitions, kernels, and initial ramdisks. |
 | **4. Media Transport** | HTTP / SMB | `olly-pxe` / `olly-pxe-smb` | Linux distros fetch rootfs/squashfs via HTTP or CIFS; Windows WinPE maps SMB guest share to launch `setup.exe`. |
@@ -63,7 +63,7 @@ The application engine is implemented entirely in the Python standard library—
 - **Production-Grade Security**: `scrypt` password hashing, sliding-window login rate limiting (HTTP 429), reverse-proxy `X-Forwarded-For` verification, CSRF tokens, strict filename sanitization, path traversal containment, and SSRF prevention.
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
 - **Remote Netconsole Telemetry**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
-- **Automated Boot Test Suite**: Built-in test automation script (`scripts/pxe_vm_boot.py`) for validating PXE boot on Proxmox hypervisors using QEMU screendumps and Tesseract OCR.
+- **Automated Boot Tests**: a simulated iPXE client covers every boot adapter on legacy BIOS and UEFI, and QEMU tests boot real virtual machines through the full chain on both firmware types (see [tests/README.md](tests/README.md)). CI runs both on every push.
 
 ---
 
@@ -91,7 +91,7 @@ OllyPXE analyzes the internal layout of scanned ISOs and assigns the optimal nat
 State is retained on the Docker host across container updates and rebuilds.
 
 ```
-/opt/OllyPXE/
+olly-pxe/
 ├── olly_pxe.py              # Entry point (HTTP server, netconsole listener, catalog refresh)
 ├── ollypxe/                 # Application package (standard library only)
 │   ├── adapters.py          # iPXE/GRUB script templates, WinPE startup script, loopback initrd hooks
@@ -114,8 +114,7 @@ State is retained on the Docker host across container updates and rebuilds.
 ├── build/                   # (generated, gitignored) compiled iPXE binaries
 ├── scripts/                 # Developer and operator tools (not part of the image)
 │   ├── generate_menu_png.py # Regenerates assets/menu*.png (needs Pillow)
-│   ├── generate_favicon.py  # Regenerates the favicon/touch icon from assets/logo.png (needs Pillow)
-│   └── pxe_vm_boot.py       # Hardware boot verification on Proxmox VMs (BIOS and UEFI)
+│   └── generate_favicon.py  # Regenerates the favicon/touch icon from assets/logo.png (needs Pillow)
 ├── tests/                   # Test suite; see tests/README.md (pxe_compat.py is the test-only namespace over ollypxe)
 ├── .github/workflows/       # CI
 ├── Dockerfile               # One image for the pxe, tftp and smb services
@@ -153,14 +152,14 @@ All runtime variables are loaded from `.env` in the project root:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.0.2.53`). |
+| `OLLY_PXE_HOST` | *(Required)* | Fully qualified domain or IP reachable by PXE clients (e.g. `192.0.2.10`). |
 | `OLLY_PXE_PORT` | `16001` | External HTTP service port. |
 | `OLLY_PXE_NETCONSOLE_PORT` | `6666` | UDP port for incoming client kernel `netconsole` datagrams. |
 | `OLLY_PXE_USER` | `admin` | Bootstrap administrator username. |
 | `OLLY_PXE_PASSWORD` | *(Required)* | Bootstrap administrator password. |
 | `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Host path for extracted media, configs, databases, and TFTP root. |
 | `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Host storage directory for ISO images. |
-| `OLLY_PXE_TRUSTED_PROXIES` | `192.0.2.3` | Comma-separated list of reverse proxy IPs trusted to provide `X-Forwarded-For`. |
+| `OLLY_PXE_TRUSTED_PROXIES` | *(empty)* | Comma-separated reverse proxy IPs trusted to provide `X-Forwarded-For` and `X-Forwarded-Proto`. Nothing is trusted unless set. |
 | `OLLY_DOCKER_LOG_DIR` | `/var/empty` | Set to `/var/lib/docker/containers` to enable UI log streaming (opt-in; see Host Mounts). |
 | `OLLY_PXE_SMB_BIND` | `0.0.0.0` | Host address the SMB shares (139/445) are published on; Samba also only answers private networks (`hosts allow`). |
 | `OLLY_PXE_FETCH_ALLOW_PRIVATE` | *(unset)* | Set to `1` to let ISO/driver URL fetches reach private (RFC1918) addresses such as a local mirror. |
@@ -341,44 +340,21 @@ set [find address="192.168.1.0/24"] next-server=<tftp-server-ip> boot-file-name=
 
 ## Testing & Verification
 
-Run the test suite:
-
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-The suite has four layers: unit/API tests, simulated PXE chains for legacy BIOS and UEFI, harness-logic tests, and opt-in **real-VM boot tests** (`tests/test_vm_boot.py`, enabled with `OLLY_PXE_VM_TESTS=1`). See [tests/README.md](tests/README.md) for how to run each layer, the VM prerequisites and troubleshooting. Contributor and agent rules for tests are in [tests/AGENTS.md](tests/AGENTS.md).
+The suite has three layers, all runnable on a laptop or on GitHub Actions:
 
-### PXE Chain Tests (no hardware needed)
+| Layer | What it proves |
+| :--- | :--- |
+| Unit and API tests | Detection, deployment, auth, sessions, uploads, SSRF guards, the web UI |
+| Simulated PXE chain | A small iPXE interpreter (`tests/ipxe_sim.py`) boots every adapter as a **legacy BIOS** and a **UEFI** client against a real server: nothing 404s, and each installer gets the kernel arguments, hooks and share names it needs |
+| QEMU boots (opt-in, run in CI) | Real iPXE, real SeaBIOS and OVMF firmware and a real kernel (Alpine) boot through the whole chain; the kernel's own command line is checked against what OllyPXE generated |
 
-`tests/test_boot_chain.py` runs a real OllyPXE server against a fixture library with one profile per boot adapter, and walks the chain with a small iPXE interpreter (`tests/ipxe_sim.py`) once as a **legacy BIOS** client (`${platform}` = `pcbios`) and once as a **UEFI** client (`efi`). A boot only passes if nothing 404s and the client reaches a hand-off (kernel, wimboot, SAN-booted ISO or EFI application) with the arguments its installer needs: the CIFS share names, `BOOTIF` expansion, `console --reset` before `boot`, hooks, the ISO as initrd, WinPE share mapping, and so on. It also covers the menu hotkeys, display modes, firmware-specific local boot (`0x80` vs `0`), and checks that the Samba, dnsmasq, Docker and iPXE build files agree with the server.
+See [tests/README.md](tests/README.md) for how to run the QEMU boots locally, how to read a failure and how to add tests, and [tests/AGENTS.md](tests/AGENTS.md) for the rules contributors and agents follow.
 
-This proves the served chain is complete for both firmware types; it cannot prove an installer then reaches its UI, which is what the hardware run below is for.
-
-### Automated Hypervisor Boot Testing
-
-`scripts/pxe_vm_boot.py` boots each installer on Proxmox VMs of **both firmware types** (the firmware is read from each VM's `qm config`; VM 129 and 131 are OVMF/UEFI and VM 132 is SeaBIOS/legacy BIOS; see [tests/README.md](tests/README.md#access-and-where-to-run-them)). A target passes only when the screen (Tesseract OCR) shows the installer **and** the server's `/api/boots` shows the client pulled the chain. The run exits non-zero if any target fails.
-
-```bash
-# Check SSH, VMs, deployed profiles, TFTP first-stage binaries and /healthz without booting anything
-python3 scripts/pxe_vm_boot.py --dry-run
-
-# Test every installer on both VMs (set OLLY_PXE_PASSWORD to enable the server-side milestone check)
-python3 scripts/pxe_vm_boot.py
-
-# One firmware / one VM / one profile
-python3 scripts/pxe_vm_boot.py --firmware bios
-python3 scripts/pxe_vm_boot.py --vmid 131 --slug cachyos-desktop-linux-260809
-```
-
-UEFI-only entries (the CachyOS archiso loopback chains `grub.efi`) are reported as `SKIP` on BIOS.
-
-The same checks are available as a unittest module, one test per VM and installer, so single cases can be selected with `-k`:
-
-```bash
-OLLY_PXE_VM_TESTS=1 python3 -m unittest tests.test_vm_boot -v
-OLLY_PXE_VM_TESTS=1 python3 -m unittest tests.test_vm_boot -k first_stage -v   # only check each firmware reaches the iPXE menu
-```
+The tests do not install full distributions (installer images are multi-gigabyte). The adapters marked **Verified** below were booted to their installer or live environment by the maintainers on real virtual machines.
 
 ### Security & Quality Scanning
 
