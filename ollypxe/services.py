@@ -168,7 +168,10 @@ def stop_all():
     _STOP.set()
     for proc in _PROCS.values():
         if proc.poll() is None:
-            proc.terminate()
+            try:
+                proc.terminate()
+            except OSError as exc:
+                LOG.warning('Could not stop pid %s: %s', proc.pid, exc)
 
 
 def _decide(name, setting, port, kind, binary):

@@ -25,6 +25,7 @@ services:
       - CHOWN
       - DAC_OVERRIDE     # read and write the root-owned library
       - FOWNER
+      - KILL             # stop dnsmasq, which runs as an unprivileged user
     security_opt:
       - no-new-privileges:true
     read_only: true

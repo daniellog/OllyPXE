@@ -69,6 +69,15 @@ class ServiceConfigTests(unittest.TestCase):
             self.assertEqual((root / 'assets' / 'wimboot').read_bytes(), b'bundled')
             self.assertEqual(services.seed_defaults(root, defaults), [])
 
+    def test_stopping_survives_a_child_that_cannot_be_signalled(self):
+        class Stubborn:
+            pid = 42
+            def poll(self): return None
+            def terminate(self): raise PermissionError(1, 'Operation not permitted')
+
+        with mock.patch.dict(services._PROCS, {'tftp': Stubborn()}, clear=True), mock.patch.object(services._STOP, 'set'):
+            services.stop_all()
+
     def test_stub_chains_the_boot_menu(self):
         with tempfile.TemporaryDirectory() as tmp:
             stub = services.write_stub(Path(tmp), '192.0.2.10', 16001)
