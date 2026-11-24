@@ -26,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ollypxe import config, db, tasks
+from ollypxe import config, db, tasks, vmprovider
 
 LOG = logging.getLogger('olly-pxe')
 
@@ -36,7 +36,7 @@ CONFIRM_SECONDS = 180.0     # how long a readable screen gets to confirm the gue
 SCREENSHOT_SECONDS = 4.0
 OCR_SECONDS = 10.0
 DEFAULT_TIMEOUT = 600
-MAX_RUNTIME = 4 * 3600      # an interactive virtual machine is stopped after this long even if nobody stops it
+MAX_RUNTIME = 2 * 3600      # default time an interactive machine may run before it is stopped automatically (adjustable)
 FRAME_MIN_INTERVAL = 0.2    # live console frames are rendered at most this often
 MIN_TIMEOUT, MAX_TIMEOUT = 60, 3600
 HISTORY_LIMIT = 30
@@ -76,7 +76,7 @@ def history_file():
 
 
 class BootTest:
-    def __init__(self, profile, provider, firmware, target, memory, cpus, timeout, user, interactive=False):
+    def __init__(self, profile, provider, firmware, target, memory, cpus, timeout, user, interactive=False, disk_gb=0, network='isolated', boot_order='network-only', max_runtime=MAX_RUNTIME):
         self.id = uuid.uuid4().hex[:12]
         self.slug = profile['slug']
         self.title = profile.get('title') or profile.get('name') or profile.get('filename') or profile['slug']
@@ -87,6 +87,7 @@ class BootTest:
         self.memory, self.cpus, self.timeout = memory, cpus, timeout
         self.user = user
         self.interactive = interactive
+        self.disk_gb, self.network, self.boot_order, self.max_runtime = disk_gb, network, boot_order, max_runtime
         self.verdict = None             # interactive runs: the boot check's result, while the machine keeps running
         self.machine = None             # the provider object, for console input
         self.frame_at = 0.0
@@ -127,6 +128,7 @@ class BootTest:
             'created_at': self.created_at, 'started_at': self.started_at, 'ended_at': self.ended_at,
             'client_ip': self.claimed_ip, 'user': self.user, 'timeout': self.timeout, 'memory': self.memory,
             'target': self.target['type'] if self.target else None, 'interactive': self.interactive, 'verdict': self.verdict,
+            'settings': {'memory': self.memory, 'cpus': self.cpus, 'disk_gb': self.disk_gb, 'network': self.network, 'boot_order': self.boot_order, 'max_minutes': round(self.max_runtime / 60)},
             'milestones': self.milestones(), 'has_screen': self.screen is not None,
         }
         if detail:
@@ -196,7 +198,17 @@ def script_override(client_ip):
             LOG.info('[BootTest %s] claimed client %s for %s', test.id, client_ip, test.slug)
         elif test.claimed_ip != client_ip:
             return None
-        return f'#!ipxe\nchain http://{config.HOST}:{config.PORT}/boot/{test.slug}.ipxe || exit\n'
+        host = vmprovider.GUEST_HOST if test.target['type'] == 'local' else config.HOST
+        return f'#!ipxe\nchain http://{host}:{config.PORT}/boot/{test.slug}.ipxe || exit\n'
+
+
+def guest_host(client_ip):
+    """The server address a test virtual machine must use (its network cannot route the real one), else None."""
+    with _LOCK:
+        test = _active_test()
+        if test and test.claimed_ip == client_ip and test.target['type'] == 'local':
+            return vmprovider.GUEST_HOST
+    return None
 
 
 def allows(client_ip, slug):
@@ -239,10 +251,9 @@ def _profile(slug):
     return profile
 
 
-def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None, timeout=None, user=None, interactive=False):
+def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None, timeout=None, user=None, interactive=False,
+          disk_gb=None, network=None, boot_order=None, max_minutes=None):
     """Validate a request, create the test and run it in a daemon thread. Raises ValueError with a message safe to show."""
-    from ollypxe import vmprovider
-
     global _ACTIVE
     _load()
     profile = _profile(slug)
@@ -256,9 +267,18 @@ def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None,
     ok, reason = provider.available()
     if not ok:
         raise ValueError(reason)
+    limits = vmprovider.limits()
     timeout = _clamp(timeout, DEFAULT_TIMEOUT, MIN_TIMEOUT, MAX_TIMEOUT, 'Timeout')
-    cpus = _clamp(cpus, 2, 1, 8, 'CPUs')
-    memory = _clamp(memory, vmprovider.default_memory(profile), 512, 16384, 'Memory')
+    cpus = _clamp(cpus, vmprovider.DEFAULTS['cpus'], *limits['cpus'], 'CPUs')
+    memory = _clamp(memory, vmprovider.default_memory(profile), *limits['memory'], 'Memory')
+    disk_gb = _clamp(disk_gb, vmprovider.default_disk_gb(profile), *limits['disk_gb'], 'Disk size')
+    max_runtime = _clamp(max_minutes, round(MAX_RUNTIME / 60), *limits['max_minutes'], 'Run time') * 60
+    network = network or vmprovider.DEFAULTS['network']
+    if network not in ('isolated', 'open'):
+        raise ValueError('Network must be isolated or open')
+    boot_order = boot_order or ('disk-first' if interactive else 'network-only')
+    if boot_order not in ('disk-first', 'network-only'):
+        raise ValueError('Boot order must be disk-first or network-only')
     if provider.manages_vm:
         target = {'type': 'local', 'ips': sorted(vmprovider.local_addresses())}
     elif client_ip:
@@ -268,7 +288,7 @@ def start(slug, provider_name, firmware, client_ip=None, memory=None, cpus=None,
     with _LOCK:
         if _active_test():
             raise ValueError('Another boot test is already running; wait for it or cancel it')
-        test = BootTest(profile, provider_name, firmware, target, memory, cpus, timeout, user, interactive)
+        test = BootTest(profile, provider_name, firmware, target, memory, cpus, timeout, user, interactive, disk_gb, network, boot_order, max_runtime)
         TESTS[test.id] = test
         _ACTIVE = test.id
         _trim()
@@ -476,8 +496,8 @@ def _run(test, provider):
                         test.verdict = {'state': verdict[0], 'message': verdict[1], 'level': verdict[2]}
                         test.level = verdict[2]
                         test.message = verdict[1] + ' The virtual machine is still running.'
-                if now - test.started_at >= MAX_RUNTIME:
-                    _end_interactive(test, 'Stopped after the maximum run time.')
+                if now - test.started_at >= test.max_runtime:
+                    _end_interactive(test, 'Stopped automatically after its time limit.')
                     return
                 continue
             if verdict:

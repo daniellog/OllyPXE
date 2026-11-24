@@ -456,6 +456,15 @@ class App(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        guest = boottest.guest_host(self.client_ip)
+        token = config.HOST_OVERRIDE.set(guest) if guest else None
+        try:
+            self.dispatch_get()
+        finally:
+            if token is not None:
+                config.HOST_OVERRIDE.reset(token)
+
+    def dispatch_get(self):
         path = unquote(urlsplit(self.path).path)
         handler = self.GET_EXACT.get(path)
         if handler:
@@ -477,7 +486,7 @@ class App(BaseHTTPRequestHandler):
             self.reply(200, direct)
             return
         items = [p for p in profiles() if p.get('enabled')]
-        self.reply(200, boot_menu(items, load_settings(), config.HOST, config.PORT, profile_category))
+        self.reply(200, boot_menu(items, load_settings(), config.advertised_host(), config.PORT, profile_category))
 
     def get_boot_script(self, slug):
         p = next((p for p in profiles() if p['slug'] == slug and (p.get('enabled') or boottest.allows(self.client_ip, slug))), None)
@@ -571,7 +580,7 @@ class App(BaseHTTPRequestHandler):
             self.reply(200, '[LaunchApps]\r\n"cmd.exe","/k X:\\Windows\\System32\\startup.bat"\r\n')
         elif leaf == 'startup.bat':
             record_boot(self.client_ip, slug, stage='winpe', details='startup.bat requested')
-            self.reply(200, winpe_startup_script(slug, config.HOST, bool(profile.get('inject_drivers'))))
+            self.reply(200, winpe_startup_script(slug, config.advertised_host(), bool(profile.get('inject_drivers'))))
         elif leaf in ('boot/bcd', 'boot/boot.sdi', 'sources/boot.wim'):
             record_boot(self.client_ip, slug, stage='transfer', details=leaf)
             self.file(tasks.WINDOWS / slug / leaf)
@@ -633,7 +642,9 @@ class App(BaseHTTPRequestHandler):
             return
         self.reply_json(200, {
             'capabilities': vmprovider.capabilities(),
-            'profiles': [{'slug': p['slug'], 'title': p.get('title') or p.get('name') or p['slug'], 'kind': p.get('kind', ''), 'enabled': bool(p.get('enabled')), 'memory': vmprovider.default_memory(p)} for p in profiles()],
+            'limits': {key: list(value) for key, value in vmprovider.limits().items()},
+            'defaults': vmprovider.DEFAULTS,
+            'profiles': [{'slug': p['slug'], 'title': p.get('title') or p.get('name') or p['slug'], 'kind': p.get('kind', ''), 'enabled': bool(p.get('enabled')), 'memory': vmprovider.default_memory(p), 'disk_gb': vmprovider.default_disk_gb(p)} for p in profiles()],
             'tests': boottest.listing(),
         })
 
@@ -668,7 +679,8 @@ class App(BaseHTTPRequestHandler):
             test = boottest.start(
                 str(body.get('slug', '')), str(body.get('provider', '')), str(body.get('firmware', '')), client_ip=body.get('client_ip') or None,
                 memory=body.get('memory'), cpus=body.get('cpus'), timeout=body.get('timeout'), user=self.user['username'],
-                interactive=bool(body.get('interactive')),
+                interactive=bool(body.get('interactive')), disk_gb=body.get('disk_gb'), network=body.get('network'),
+                boot_order=body.get('boot_order'), max_minutes=body.get('max_minutes'),
             )
             event('Boot test started', f'{test.title} ({test.provider}, {test.firmware})')
             self.reply_json(202, test.summary())

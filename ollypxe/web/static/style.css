@@ -2,3 +2,4 @@
 .checks{list-style:none;padding:0}.checks li{padding:.25rem 0}.check-ok{color:var(--ok)}.check-bad{color:var(--bad)}.problems{border:1px solid var(--warn);border-radius:8px;padding:.5rem 1rem;margin-bottom:1rem}.problems strong{color:var(--warn)}code{background:var(--bg);padding:.1rem .35rem;border-radius:4px}
 
 .bt-toolbar{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.75rem 0}#btCanvas{display:block;max-width:100%;height:auto;background:#000;border:1px solid var(--line);border-radius:4px;cursor:default}#btCanvas:focus{outline:3px solid var(--focus);outline-offset:2px}
+.bt-advanced{margin:.75rem 0;border:1px solid var(--line);border-radius:8px;padding:.5rem 1rem}.bt-advanced summary{cursor:pointer;font-weight:600}.bt-advanced .form-group{margin:.75rem 0}.bt-advanced small{display:block;color:var(--muted)}

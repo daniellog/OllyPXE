@@ -42,7 +42,7 @@ The published image (`ghcr.io/<owner>/ollypxe`) and the release downloads (`olly
 | [p7zip](https://github.com/p7zip-project/p7zip) (Debian `p7zip-full`) | LGPL-2.1-or-later; Debian's build excludes the non-free unRAR code | Debian package: ISO listing and extraction. |
 | [wimlib](https://wimlib.net/) (Debian `wimtools`) | GPL-3.0-or-later or LGPL-3.0-or-later | Debian package: injecting drivers into Windows `boot.wim`. |
 | [tini](https://github.com/krallin/tini) | MIT | Debian package: init process that reaps child processes. |
-| QEMU (`qemu-system-x86`), `ipxe-qemu`, OVMF (`ovmf`), [Tesseract](https://github.com/tesseract-ocr/tesseract) (`tesseract-ocr`) | GPL-2.0 and others; BSD-2-Clause-Patent; Apache-2.0 | **Only** in an image built with `--build-arg VM_TESTS=1` (`docker-compose.vmtest.yml`): Debian packages used by the Try an ISO page to create a virtual machine and read its screen. They run as separate programs. The default image does not contain them. |
+| QEMU (`qemu-system-x86`), `ipxe-qemu`, OVMF (`ovmf`), [Tesseract](https://github.com/tesseract-ocr/tesseract) (`tesseract-ocr`) | GPL-2.0 and others; BSD-2-Clause-Patent; Apache-2.0 | **Only** in an image built with `--build-arg VM_TESTS=1` (`docker-compose.vmtest.yml`): Debian packages used by the Test ISO page to create a virtual machine and read its screen. They run as separate programs. The default image does not contain them. |
 | util-linux (`prlimit`) | GPL-2.0-or-later and others | Debian package: resource limits on inspection subprocesses. |
 | Python 3.13 and its standard library | PSF-2.0 | `python:3.13-slim-bookworm` base image (Debian). |
 
@@ -80,8 +80,8 @@ should keep the [Corresponding source](#corresponding-source) statement accurate
 | [ShellCheck](https://www.shellcheck.net/) | GPL-3.0 | Lint of the installer scripts (run, not distributed) |
 | [Pillow](https://python-pillow.org/) | MIT-CMU (HPND) | `scripts/generate_menu_png.py` and `scripts/generate_favicon.py` only; not a runtime dependency |
 | [DejaVu fonts](https://dejavu-fonts.github.io/) | Bitstream Vera license / public domain additions (free to use, modify and redistribute) | Text rendered into `assets/menu*.png`; the fonts themselves are not included |
-| [QEMU](https://www.qemu.org/) | GPL-2.0 | End-to-end boot tests, and the virtual machines created by the Try an ISO page (optional; see below) |
-| [OVMF / EDK II](https://github.com/tianocore/edk2) | BSD-2-Clause-Patent | UEFI firmware for the end-to-end boot tests and the Try an ISO page |
+| [QEMU](https://www.qemu.org/) | GPL-2.0 | End-to-end boot tests, and the virtual machines created by the Test ISO page (optional; see below) |
+| [OVMF / EDK II](https://github.com/tianocore/edk2) | BSD-2-Clause-Patent | UEFI firmware for the end-to-end boot tests and the Test ISO page |
 | [Alpine Linux](https://alpinelinux.org/) netboot kernel and initramfs | GPL-2.0 and others (per package) | Downloaded at test time as a real kernel to boot; never committed or redistributed |
 
 ## Operating-system images

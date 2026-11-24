@@ -20,7 +20,7 @@ _SAFE_VOLUME = re.compile(r'[A-Za-z0-9._:+@-]{1,64}')
 
 
 def _get_host_port():
-    return config.HOST, config.PORT
+    return config.advertised_host(), config.PORT
 
 
 def _live_volume(profile, default):

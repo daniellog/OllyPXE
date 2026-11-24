@@ -438,7 +438,9 @@ class InfrastructureContractTests(unittest.TestCase):
         # print an error on every ordinary boot). With one: use it, then fall back to next-server.
         self.assertEqual(line.split(' && ')[0], 'iseq "${proxydhcp/next-server}" ""')
         steps = line.split(' && ', 1)[1].split(' || ')
-        self.assertEqual(steps, ['chain http://${next-server}:16001/boot.ipxe', 'chain http://${proxydhcp/next-server}:16001/boot.ipxe', 'chain http://${next-server}:16001/boot.ipxe', 'shell'])
+        # The TFTP stub is the last resort: it is how the isolated test virtual machine (which cannot reach next-server over
+        # HTTP) finds the server, and it is the same olly.ipxe the proxy-DHCP feature serves.
+        self.assertEqual(steps, ['chain http://${next-server}:16001/boot.ipxe', 'chain http://${proxydhcp/next-server}:16001/boot.ipxe', 'chain http://${next-server}:16001/boot.ipxe', 'chain tftp://${next-server}/olly.ipxe', 'shell'])
 
 
 if __name__ == '__main__':

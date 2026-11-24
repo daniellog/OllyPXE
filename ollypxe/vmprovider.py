@@ -8,28 +8,33 @@
 A provider is small on purpose so others (Proxmox API, libvirt, Hyper-V, VirtualBox) can be added later:
 available(), start(test), alive(), screenshot(), stop(), plus the `manages_vm` and `screenshots` flags.
 """
-import ipaddress
 import json
 import logging
 import os
+import pwd
+import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import zlib
 from pathlib import Path
 
-from ollypxe import config, services, tasks
+from ollypxe import config, services, tasks, vmforward
 
 LOG = logging.getLogger('olly-pxe')
 
 MEMORY_MB = {'windows': 4096, 'pve-native': 8192, 'pbs-native': 4096}
 DEFAULT_MEMORY_MB = 2048
-DISK_BYTES = 64 * 1024**3  # sparse: only what the installer writes is stored
 FIRST_STAGE = {'uefi': 'ipxe.efi', 'bios': 'undionly.kpxe'}
+GUEST_HOST = '10.0.2.100'   # where the test machine finds this server: a forwarded address on its private network
+GIB = 1024**3
+DEFAULTS = {'cpus': 2, 'network': 'isolated', 'boot_order': 'disk-first', 'max_minutes': 120}
 OVMF_CANDIDATES = [  # (code, vars)
     ('/usr/share/OVMF/OVMF_CODE_4M.fd', '/usr/share/OVMF/OVMF_VARS_4M.fd'),
     ('/usr/share/OVMF/OVMF_CODE.fd', '/usr/share/OVMF/OVMF_VARS.fd'),
@@ -37,6 +42,16 @@ OVMF_CANDIDATES = [  # (code, vars)
     ('/usr/share/edk2-ovmf/x64/OVMF_CODE.fd', '/usr/share/edk2-ovmf/x64/OVMF_VARS.fd'),
     ('/usr/share/qemu/edk2-x86_64-code.fd', '/usr/share/qemu/edk2-i386-vars.fd'),
 ]
+SCRATCH_PROCESS_LIMIT = 512  # threads and processes the sandbox user may have (QEMU is multi-threaded)
+
+
+def limits():
+    """The bounds the advanced options are held to: (low, high) for each."""
+    return {'memory': (512, 16384), 'cpus': (1, max(1, min(8, os.cpu_count() or 2))), 'disk_gb': (8, 256), 'max_minutes': (5, 480)}
+
+
+def default_disk_gb(profile):
+    return 64 if profile.get('kind') == 'windows' else 32
 
 
 # Browser KeyboardEvent.code -> QEMU qcode. Only these are ever sent to QEMU.
@@ -101,25 +116,9 @@ def default_memory(profile):
 
 
 def local_addresses():
-    """Addresses this machine's own connections come from. A guest on QEMU's private network reaches the server
-    through the host, so the server sees it as one of these, never as a LAN client."""
-    found = {'127.0.0.1', '::1'}
-    candidates = [config.HOST]
-    try:
-        candidates += [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)]
-        candidates.append(services.host_ip())
-    except OSError:
-        pass
-    candidates.append(config._detect_host())
-    for candidate in candidates:
-        try:
-            found.add(str(ipaddress.ip_address(candidate)))
-        except ValueError:
-            try:
-                found.add(socket.gethostbyname(candidate))
-            except OSError:
-                pass
-    return found
+    """Where a test machine's connections to this server come from. They are made by a forwarder running on this host,
+    so they always arrive from the loopback address and never from a LAN address."""
+    return {'127.0.0.1', '::1'}
 
 
 def ppm_to_png(data, level=6):
@@ -186,7 +185,26 @@ class Manual:
         return {'name': self.name, 'label': 'A machine I will power on', 'available': True, 'reason': '', 'screenshots': False}
 
 
+def meminfo_available_mb():
+    try:
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            if line.startswith('MemAvailable:'):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 class LocalQemu:
+    """A disposable virtual machine created with QEMU on this host, sandboxed in layers:
+
+    * runs as an unprivileged user (when OllyPXE is root) with an empty environment, in a private 0700 folder,
+    * a seccomp syscall filter (QEMU's own -sandbox) and process, file-size and core limits (prlimit),
+    * a minimal device list (no serial, parallel, audio, floppy, CD-ROM or monitor),
+    * an isolated network by default: the machine reaches only this server's HTTP and SMB ports, through a forwarder,
+      its own private TFTP folder and DHCP; nothing else on this host, your network or the internet,
+    * a blank sparse disk, deleted with the machine; memory and disk space are checked before it starts.
+    """
     name = 'qemu'
     manages_vm = True
     screenshots = True
@@ -213,9 +231,33 @@ class LocalQemu:
     def accel():
         return 'kvm' if os.path.exists('/dev/kvm') and os.access('/dev/kvm', os.R_OK | os.W_OK) else 'tcg'
 
+    @staticmethod
+    def sandbox_enabled():
+        return os.getenv('OLLY_PXE_VM_SANDBOX', 'on').strip().lower() not in ('off', '0', 'false', 'no')
+
+    @staticmethod
+    def drop_target():
+        """(uid, gid) the machine runs as, or None when OllyPXE is not root (it then runs as OllyPXE's own user)."""
+        if os.geteuid() != 0:
+            return None
+        try:
+            entry = pwd.getpwnam('nobody')
+        except KeyError:
+            return None
+        return entry.pw_uid, entry.pw_gid
+
+    @staticmethod
+    def first_stage_dir():
+        """The boot files the test machine uses: the ones bundled with this install when there are any (they are known
+        to carry the TFTP fallback the isolated network needs), else the ones in the TFTP folder."""
+        bundled = services.DEFAULTS_DIR / 'tftp'
+        return bundled if (bundled / 'ipxe.efi').is_file() else tasks.ROOT / 'tftp'
+
     def available(self):
         if not self.binary():
-            return False, 'QEMU is not installed on this machine (install qemu-system-x86 and ovmf, or use the vmtest image; see the boot test guide).'
+            return False, 'QEMU is not installed on this machine (install qemu-system-x86 and ovmf, or use the vmtest image; see the Test ISO guide).'
+        if self.drop_target() is None and os.geteuid() == 0:
+            return False, 'The unprivileged user "nobody" does not exist, so the virtual machine cannot be sandboxed.'
         return True, ''
 
     def describe(self):
@@ -225,51 +267,90 @@ class LocalQemu:
             if self.accel() == 'tcg':
                 notes.append('No hardware acceleration (/dev/kvm): boots are slow and Windows is very slow.')
             if not self.ovmf():
-                notes.append('UEFI firmware (ovmf) is not installed: only legacy BIOS tests are possible.')
+                notes.append('UEFI firmware (ovmf) is not installed: only legacy BIOS runs are possible.')
+            if not self.sandbox_enabled():
+                notes.append('The QEMU syscall sandbox is turned off (OLLY_PXE_VM_SANDBOX=off).')
+            if self.drop_target() is None:
+                notes.append('OllyPXE is not running as root, so the virtual machine runs as the same user (it is still sandboxed by seccomp).')
         return {'name': self.name, 'label': 'A virtual machine OllyPXE creates here (QEMU)', 'available': ok, 'reason': reason, 'screenshots': True,
-                'accel': self.accel() if ok else None, 'uefi': bool(self.ovmf()) if ok else False, 'notes': notes}
+                'accel': self.accel() if ok else None, 'uefi': bool(self.ovmf()) if ok else False, 'notes': notes,
+                'sandbox': {'seccomp': self.sandbox_enabled(), 'unprivileged_user': self.drop_target() is not None}}
 
     def waiting_message(self, test):
         return f'Virtual machine started ({test.firmware.upper()}); waiting for it to network boot.'
 
+    # -- building the machine ---------------------------------------------------------------------------------------
+
+    def forwards(self):
+        """(guest port, host, host port) the isolated machine may reach: this server's HTTP and SMB."""
+        smb_here = services.STATUS.get('smb', {}).get('state') == 'running'
+        return [(config.PORT, '127.0.0.1', config.PORT), (445, '127.0.0.1' if smb_here else config.HOST, 445)]
+
+    def netdev(self, test, tftp_dir):
+        first_stage = FIRST_STAGE[test.firmware]
+        parts = [f'user,id=n0,net=10.0.2.0/24,tftp={tftp_dir},bootfile={first_stage}']
+        if test.network == 'isolated':
+            parts.append('restrict=on')
+        forwarder = Path(vmforward.__file__)
+        for guest_port, host, host_port in self.forwards():
+            command = ' '.join(shlex.quote(part) for part in (sys.executable, str(forwarder), host, str(host_port)))
+            parts.append(f'guestfwd=tcp:{GUEST_HOST}:{guest_port}-cmd:{command}'.replace(',', ',,'))
+        return ','.join(parts)
+
     def command(self, test, tftp_dir):
+        """The QEMU argument list (never a shell string)."""
         first_stage = FIRST_STAGE[test.firmware]
         if not (tftp_dir / first_stage).is_file():
             raise ValueError(f'{first_stage} is missing from the TFTP folder, so nothing can boot. See Network setup.')
-        sock_dir = self.work
         nic = 'e1000e' if test.kind == 'windows' else 'virtio-net-pci'
+        disk_first = getattr(test, 'boot_order', 'network-only') == 'disk-first'
         command = [
-            self.binary(), '-accel', self.accel(), '-cpu', 'max', '-m', str(test.memory), '-smp', str(test.cpus),
-            '-display', 'none', '-vga', 'std', '-name', 'olly-pxe-test',
-            '-qmp', f'unix:{sock_dir / "qmp.sock"},server,nowait',
-            '-netdev', f'user,id=n0,tftp={tftp_dir},bootfile={first_stage}',
-            '-device', f'{nic},netdev=n0,mac=52:54:00:12:34:56',
-            '-drive', f'if=none,id=d0,file={sock_dir / "disk.raw"},format=raw', '-device', 'ahci,id=ahci', '-device', 'ide-hd,drive=d0,bus=ahci.0',
+            self.binary(), '-name', 'olly-pxe-test', '-nodefaults', '-no-user-config', '-display', 'none', '-vga', 'std',
+            '-accel', self.accel(), '-cpu', 'max', '-m', str(test.memory), '-smp', str(test.cpus),
+            '-qmp', f'unix:{self.work / "qmp.sock"},server,nowait',
+            '-netdev', self.netdev(test, tftp_dir), '-device', f'{nic},netdev=n0,mac=52:54:00:12:34:56',
+            '-drive', f'if=none,id=d0,file={self.work / "disk.raw"},format=raw', '-device', 'ahci,id=ahci', '-device', 'ide-hd,drive=d0,bus=ahci.0',
+            '-device', 'qemu-xhci', '-device', 'usb-tablet',  # an absolute pointer keeps the console mouse aligned with the guest's
+            # A machine that tries its disk first boots what it installed after the installer reboots; a blank disk falls through to the network.
+            '-boot', 'order=cn' if disk_first else 'order=n',
         ]
-        # An interactive machine tries its disk first so an installed system boots after the installer reboots; a blank
-        # disk falls through to the network. A plain test only ever boots from the network, once.
-        interactive = getattr(test, 'interactive', False)
-        command += ['-boot', 'order=cn' if interactive else 'order=n']
-        if not interactive:
+        if not disk_first:
             command.append('-no-reboot')
-        command += ['-device', 'qemu-xhci', '-device', 'usb-tablet']  # absolute pointer: the console mouse lines up with the guest's
+        if self.sandbox_enabled():
+            # spawn stays allowed: the network forwards run a helper per connection. Everything else QEMU should never do is denied.
+            command += ['-sandbox', 'on,obsolete=deny,elevateprivileges=deny,resourcecontrol=deny']
         if test.firmware == 'uefi':
             firmware = self.ovmf()
             if not firmware:
                 raise ValueError('UEFI firmware (ovmf) is not installed here; choose legacy BIOS or install ovmf.')
             code, variables = firmware
-            writable = sock_dir / 'OVMF_VARS.fd'
+            writable = self.work / 'OVMF_VARS.fd'
             shutil.copy(variables, writable)
+            self.own(writable)
             command += ['-machine', 'q35', '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}', '-drive', f'if=pflash,format=raw,unit=1,file={writable}']
         else:
             command += ['-machine', 'pc']
         return command
 
+    def own(self, path):
+        """Hand a file to the unprivileged user the machine runs as."""
+        target = self.drop_target()
+        if target:
+            os.chown(path, *target)
+
+    def limited(self, command, test):
+        """Wrap the command in prlimit: no core files, a cap on processes and on the size of any file it writes."""
+        tool = shutil.which('prlimit')
+        if not tool:
+            return command
+        return [tool, f'--fsize={test.disk_gb * GIB + GIB}', f'--nproc={SCRATCH_PROCESS_LIMIT}', '--core=0', '--', *command]
+
     @staticmethod
     def scratch_root():
-        """Where test disks live: the data volume, because /tmp is a small tmpfs in the hardened container."""
+        """Where machine disks live: the data volume, because /tmp is a small tmpfs in the hardened container."""
         root = tasks.ROOT / 'vmtest'
         root.mkdir(parents=True, exist_ok=True)
+        os.chmod(root, 0o711)  # noqa: S103  # the sandbox user may enter its own folder below but cannot list this one
         cutoff = time.time() - 24 * 3600
         for old in root.glob('olly-pxe-vmtest-*'):  # leftovers from a crash or a kill
             try:
@@ -279,18 +360,55 @@ class LocalQemu:
                 pass
         return root
 
+    def preflight(self, test, root):
+        available = meminfo_available_mb()
+        if available is not None and test.memory * 1.15 + 256 > available:
+            raise ValueError(f'Not enough free memory: the machine needs about {round(test.memory * 1.15 + 256)} MB and the server has {available} MB available. Lower the memory in Advanced options.')
+        free = shutil.disk_usage(root).free
+        if free < (test.disk_gb + 2) * GIB:
+            raise ValueError(f'Not enough free disk space for a {test.disk_gb} GB machine ({free // GIB} GB free). Lower the disk size in Advanced options.')
+
     def start(self, test):
-        self.work = Path(tempfile.mkdtemp(prefix='olly-pxe-vmtest-', dir=self.scratch_root()))
+        root = self.scratch_root()
+        self.preflight(test, root)
+        self.work = Path(tempfile.mkdtemp(prefix='olly-pxe-vmtest-', dir=root))
+        os.chmod(self.work, 0o700)
+        self.own(self.work)
         with open(self.work / 'disk.raw', 'wb') as disk:
-            disk.truncate(DISK_BYTES)
-        command = self.command(test, tasks.ROOT / 'tftp')
+            disk.truncate(test.disk_gb * GIB)
+        self.own(self.work / 'disk.raw')
+        tftp = self.work / 'tftp'
+        tftp.mkdir()
+        source = self.first_stage_dir()
+        for name in FIRST_STAGE.values():  # a private copy: the machine can read these files and nothing else on this host
+            if (source / name).is_file():
+                shutil.copy(source / name, tftp / name)
+        (tftp / services.STUB_NAME).write_text(f'#!ipxe\nchain http://{GUEST_HOST}:{config.PORT}/boot.ipxe\n', encoding='utf-8')
+        for path in [tftp, *tftp.iterdir()]:
+            os.chmod(path, 0o755 if path.is_dir() else 0o644)
+            self.own(path)
+        command = self.limited(self.command(test, tftp), test)
         self.log_path = self.work / 'qemu.log'
+        isolation = {}
+        target = self.drop_target()
+        if target:
+            groups = []
+            if self.accel() == 'kvm':
+                groups.append(os.stat('/dev/kvm').st_gid)
+            isolation = {'user': target[0], 'group': target[1], 'extra_groups': groups}
+        environment = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8', 'HOME': str(self.work)}  # nothing of OllyPXE's own environment (it holds secrets)
         with open(self.log_path, 'wb') as log:
-            self.process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)  # noqa: S603  # nosec B603
-        deadline = time.time() + 15
+            self.process = subprocess.Popen(  # noqa: S603  # nosec B603
+                command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment, cwd=self.work,
+                close_fds=True, start_new_session=True, **isolation,
+            )
+        self.own(self.log_path)
+        deadline = time.time() + 20
         while time.time() < deadline and not (self.work / 'qmp.sock').exists():
             if self.process.poll() is not None:
-                raise ValueError('QEMU exited immediately: ' + self.log_path.read_text(errors='replace')[-400:].strip())
+                tail = self.log_path.read_text(errors='replace')[-500:].strip()
+                hint = ' Set OLLY_PXE_VM_SANDBOX=off only if this host cannot run QEMU\'s syscall sandbox.' if 'sandbox' in tail.lower() or 'seccomp' in tail.lower() else ''
+                raise ValueError('QEMU exited immediately: ' + tail + hint)
             time.sleep(0.2)
 
     def alive(self):
@@ -360,12 +478,16 @@ class LocalQemu:
                 pass
             self.qmp = None
         if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+            for stop_signal, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):  # the whole group: QEMU and its forwarders
+                try:
+                    os.killpg(self.process.pid, stop_signal)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                try:
+                    self.process.wait(timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
         if self.work:
             shutil.rmtree(self.work, ignore_errors=True)
             self.work = None

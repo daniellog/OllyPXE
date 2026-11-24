@@ -21,7 +21,7 @@ The application engine is implemented entirely in the Python standard library—
 - [ISO Boot Adapters & Distro Support](#iso-boot-adapters--distro-support)
 - [Directory Structure & State Persistence](#directory-structure--state-persistence)
   - [Host Mounts](#host-mounts)
-- [Try an ISO](#try-an-iso)
+- [Test ISO](#test-iso)
 - [Windows Driver Injection Architecture](#windows-driver-injection-architecture)
 - [Configuration Reference](#configuration-reference)
   - [Boot Menu & Display Settings](#boot-menu--display-settings)
@@ -119,7 +119,7 @@ All three servers run inside the one OllyPXE container (or systemd service) by d
 - **Production-Grade Security**: `scrypt` password hashing, per-IP login throttling (HTTP 429), live-revalidated sessions, a strict Content Security Policy, CSRF tokens, reverse-proxy header verification, strict filename sanitization, path traversal containment, SSRF prevention, and a hardened container (see [Security Model](#security-model)).
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
 - **Remote Netconsole Telemetry**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
-- **Try An ISO In A Virtual Machine**: pick an ISO and press Run. OllyPXE starts a disposable QEMU virtual machine on the server, network boots the ISO exactly as a real computer would, and gives you its screen, keyboard and mouse in the web page, with a checklist of what the machine fetched (see [docs/boot-tests.md](docs/boot-tests.md)).
+- **Test An ISO In A Virtual Machine**: pick an ISO and press Run. OllyPXE starts a disposable QEMU virtual machine on the server, network boots the ISO exactly as a real computer would, and gives you its screen, keyboard and mouse in the web page, with a checklist of what the machine fetched (see [docs/test-iso.md](docs/test-iso.md)).
 - **Automated Boot Tests**: a simulated iPXE client covers every boot adapter on legacy BIOS and UEFI, and QEMU tests boot real virtual machines through the full chain on both firmware types (see [tests/README.md](tests/README.md)). CI runs both on every push.
 
 ---
@@ -159,7 +159,7 @@ olly-pxe/
 │   ├── diagnostics.py       # Self-checks behind the Network setup page
 │   ├── detector.py          # ISO format introspection, WIM inspection, metadata
 │   ├── menu.py              # /boot.ipxe menu generator
-│   ├── boottest.py          # Try an ISO: one-shot client matching, the boot check, console access
+│   ├── boottest.py          # Test ISO: one-shot client matching, the boot check, console access
 │   ├── vmprovider.py        # Where the machine comes from: a QEMU virtual machine created here (or a manual one for scripts)
 │   ├── services.py          # Starts and supervises the built-in TFTP/proxy-DHCP (dnsmasq) and SMB (smbd)
 │   ├── server.py            # HTTP request router (route tables), BaseHTTPRequestHandler, log streaming
@@ -187,7 +187,7 @@ olly-pxe/
 ├── Dockerfile               # One image: builds iPXE, bundles wimboot, runs everything
 ├── docker-compose.yml       # The default install: one host-network container, no configuration needed
 ├── docker-compose.split.yml # Advanced: web page, TFTP and SMB as three containers
-├── docker-compose.vmtest.yml # Add-on: QEMU, UEFI firmware and OCR so the Try an ISO page can create virtual machines
+├── docker-compose.vmtest.yml # Add-on: QEMU, UEFI firmware and OCR so the Test ISO page can create virtual machines
 ├── .env.example             # Settings template for the split layout (the default compose needs no .env)
 ├── pyproject.toml           # Ruff configuration
 ├── README.md
@@ -210,9 +210,9 @@ The container copies its bundled boot files (`undionly.kpxe`, `ipxe.efi`, `snpon
 
 ---
 
-## Try an ISO
+## Test ISO
 
-The **Try an ISO** page runs an ISO in a disposable virtual machine on the server: choose the ISO, press **Run**, and use the machine's screen, keyboard and mouse in your browser. Only that machine skips the boot menu, it boots the same files your real computers do, and a checklist shows how far it got. The Docker add-on `docker-compose.vmtest.yml` includes QEMU, UEFI firmware and OCR. Full guide: [docs/boot-tests.md](docs/boot-tests.md).
+The **Test ISO** page runs an ISO in a disposable virtual machine on the server: choose the ISO, press **Run**, and use the machine's screen, keyboard and mouse in your browser. Only that machine skips the boot menu, it boots the same files your real computers do, and a checklist shows how far it got. The Docker add-on `docker-compose.vmtest.yml` includes QEMU, UEFI firmware and OCR. Full guide: [docs/test-iso.md](docs/test-iso.md).
 
 ---
 

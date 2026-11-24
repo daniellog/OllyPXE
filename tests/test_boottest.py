@@ -371,6 +371,249 @@ class InteractiveMachineTests(BootTestCase):
             boottest.start('ubuntu', 'manual', 'uefi', interactive=True)
 
 
+class SandboxTests(unittest.TestCase):
+    """The virtual machine runs arbitrary ISOs, so how it is launched is part of the product's security."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for name in ('ipxe.efi', 'undionly.kpxe'):
+            (self.root / name).write_bytes(b'x')
+        self.provider = vmprovider.LocalQemu()
+        self.provider.work = self.root / 'work'
+        self.provider.work.mkdir()
+
+    def test_for(self, **overrides):
+        values = {'firmware': 'bios', 'kind': 'linux-casper', 'memory': 2048, 'cpus': 2, 'network': 'isolated', 'boot_order': 'network-only', 'disk_gb': 32}
+        values.update(overrides)
+        return type('T', (), values)()
+
+    def command(self, **overrides):
+        with mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu'), mock.patch.object(vmprovider.LocalQemu, 'accel', return_value='tcg'), \
+                mock.patch.object(config, 'PORT', 16001), mock.patch.object(config, 'HOST', '192.0.2.10'):
+            return self.provider.command(self.test_for(**overrides), self.root)
+
+    def test_the_default_network_is_isolated_and_reaches_only_the_servers_ports(self):
+        command = self.command()
+        net = next(part for part in command if part.startswith('user,id=n0'))
+        self.assertIn(',restrict=on', net, 'nothing on this host, the LAN or the internet except the explicit forwards')
+        forwards = [piece for piece in net.replace(',,', '\0').split(',') if piece.startswith('guestfwd=')]
+        self.assertEqual(len(forwards), 2)
+        self.assertTrue(forwards[0].startswith(f'guestfwd=tcp:{vmprovider.GUEST_HOST}:16001-cmd:'))
+        self.assertTrue(forwards[1].startswith(f'guestfwd=tcp:{vmprovider.GUEST_HOST}:445-cmd:'))
+        self.assertIn('vmforward.py', forwards[0])
+        self.assertIn('127.0.0.1 16001', forwards[0], 'the destination is fixed by OllyPXE, never chosen by the guest')
+
+    def test_the_open_network_drops_only_the_isolation(self):
+        net = next(part for part in self.command(network='open') if part.startswith('user,id=n0'))
+        self.assertNotIn('restrict=on', net)
+        self.assertIn('guestfwd=tcp:' + vmprovider.GUEST_HOST, net, 'the server is still reached through the forwards')
+
+    def test_smb_is_forwarded_to_the_remote_share_when_there_is_no_local_one(self):
+        with mock.patch.dict(vmprovider.services.STATUS, {'smb': {'state': 'external'}}):
+            net = next(part for part in self.command() if part.startswith('user,id=n0'))
+        self.assertIn('192.0.2.10 445', net)
+        with mock.patch.dict(vmprovider.services.STATUS, {'smb': {'state': 'running'}}):
+            net = next(part for part in self.command() if part.startswith('user,id=n0'))
+        self.assertIn('127.0.0.1 445', net)
+
+    def test_the_machine_has_a_minimal_device_list_and_a_syscall_filter(self):
+        command = self.command()
+        for flag in ('-nodefaults', '-no-user-config'):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index('-display') + 1], 'none')
+        for forbidden in ('-serial', '-monitor', '-parallel', '-soundhw', '-audiodev', '-cdrom', '-fda', '-usb'):
+            self.assertNotIn(forbidden, command)
+        sandbox = command[command.index('-sandbox') + 1]
+        for rule in ('obsolete=deny', 'elevateprivileges=deny', 'resourcecontrol=deny'):
+            self.assertIn(rule, sandbox)
+        with mock.patch.dict('os.environ', {'OLLY_PXE_VM_SANDBOX': 'off'}):
+            self.assertNotIn('-sandbox', self.command())
+
+    def test_disk_first_boot_is_chosen_by_the_user_not_assumed(self):
+        self.assertIn('order=cn', self.command(boot_order='disk-first'))
+        self.assertNotIn('-no-reboot', self.command(boot_order='disk-first'))
+        self.assertIn('order=n', self.command(boot_order='network-only'))
+        self.assertIn('-no-reboot', self.command(boot_order='network-only'))
+
+    def test_launch_drops_privileges_scrubs_the_environment_and_limits_the_process(self):
+        launched = {}
+
+        class FakeProcess:
+            pid = 4242
+
+            def __init__(self, command, **kwargs):
+                launched.update(command=command, **kwargs)
+                work = Path(command[command.index('-qmp') + 1].split(',')[0].removeprefix('unix:')).parent
+                (work / 'qmp.sock').write_text('')
+
+            def poll(self):
+                return None
+
+        test = self.test_for(disk_gb=8)
+        with mock.patch.object(tasks_module(), 'ROOT', self.root), mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu'), \
+                mock.patch.object(vmprovider.LocalQemu, 'accel', return_value='tcg'), mock.patch.object(vmprovider.LocalQemu, 'drop_target', return_value=(65534, 65534)), \
+                mock.patch.object(vmprovider.LocalQemu, 'first_stage_dir', return_value=self.root), mock.patch.object(vmprovider.os, 'chown') as chown, \
+                mock.patch.object(vmprovider.subprocess, 'Popen', FakeProcess), mock.patch.object(vmprovider.shutil, 'which', side_effect=lambda n: '/usr/bin/prlimit' if n == 'prlimit' else None), \
+                mock.patch.object(vmprovider, 'meminfo_available_mb', return_value=64000), mock.patch.dict('os.environ', {'OLLY_PXE_PASSWORD': 'super-secret', 'SECRET_TOKEN': 'x'}):
+            self.provider.start(test)
+        self.assertEqual((launched['user'], launched['group']), (65534, 65534), 'never the server\'s own (root) identity')
+        self.assertEqual(set(launched['env']), {'PATH', 'LANG', 'HOME'}, 'OllyPXE\'s environment holds its password and tokens')
+        self.assertNotIn('super-secret', ' '.join(launched['env'].values()))
+        self.assertTrue(launched['start_new_session'], 'one process group so the forwarders die with the machine')
+        self.assertTrue(launched['close_fds'])
+        command = launched['command']
+        self.assertEqual(command[0], '/usr/bin/prlimit')
+        self.assertIn('--core=0', command)
+        self.assertIn(f'--fsize={8 * vmprovider.GIB + vmprovider.GIB}', command, 'a runaway guest cannot write more than its disk plus a little')
+        self.assertIn(f'--nproc={vmprovider.SCRATCH_PROCESS_LIMIT}', command)
+        self.assertEqual(oct(self.provider.work.stat().st_mode & 0o777), '0o700', 'the machine\'s folder is private')
+        self.assertTrue(chown.called, 'its files are handed to the unprivileged user')
+        stub = (self.provider.work / 'tftp' / 'olly.ipxe').read_text()
+        self.assertEqual(stub, f'#!ipxe\nchain http://{vmprovider.GUEST_HOST}:{vmprovider.config.PORT}/boot.ipxe\n')
+        self.assertEqual(sorted(p.name for p in (self.provider.work / 'tftp').iterdir()), ['ipxe.efi', 'olly.ipxe', 'undionly.kpxe'], 'it can read only a private copy of the boot files')
+
+    def test_a_machine_that_will_not_fit_is_refused_before_anything_starts(self):
+        test = self.test_for(memory=8192, disk_gb=32)
+        with mock.patch.object(vmprovider, 'meminfo_available_mb', return_value=4000), self.assertRaisesRegex(ValueError, 'Not enough free memory'):
+            self.provider.preflight(test, self.root)
+        with mock.patch.object(vmprovider, 'meminfo_available_mb', return_value=64000), mock.patch.object(vmprovider.shutil, 'disk_usage', return_value=type('Usage', (), {'free': 5 * vmprovider.GIB})()), \
+                self.assertRaisesRegex(ValueError, 'Not enough free disk space'):
+            self.provider.preflight(test, self.root)
+
+    def test_the_boot_files_come_from_the_bundled_copy_when_there_is_one(self):
+        with tempfile.TemporaryDirectory() as bundle:
+            (Path(bundle) / 'tftp').mkdir()
+            (Path(bundle) / 'tftp' / 'ipxe.efi').write_bytes(b'x')
+            with mock.patch.object(vmprovider.services, 'DEFAULTS_DIR', Path(bundle)):
+                self.assertEqual(vmprovider.LocalQemu.first_stage_dir(), Path(bundle) / 'tftp')
+        with mock.patch.object(vmprovider.services, 'DEFAULTS_DIR', self.root / 'nothing'), mock.patch.object(tasks_module(), 'ROOT', self.root):
+            self.assertEqual(vmprovider.LocalQemu.first_stage_dir(), self.root / 'tftp')
+
+    def test_without_root_the_machine_still_runs_but_says_so(self):
+        with mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu'), mock.patch.object(vmprovider.LocalQemu, 'drop_target', return_value=None), \
+                mock.patch.object(vmprovider.os, 'geteuid', return_value=1000):
+            described = vmprovider.LocalQemu().describe()
+        self.assertTrue(described['available'])
+        self.assertFalse(described['sandbox']['unprivileged_user'])
+        self.assertTrue(any('not running as root' in note for note in described['notes']))
+
+
+def tasks_module():
+    from ollypxe import tasks
+    return tasks
+
+
+class AdvancedOptionTests(BootTestCase):
+    def test_limits_are_enforced_with_readable_messages(self):
+        for field, value, message in (('disk_gb', 4, 'Disk size'), ('disk_gb', 9999, 'Disk size'), ('max_minutes', 1, 'Run time'), ('max_minutes', 99999, 'Run time'), ('cpus', 64, 'CPUs'), ('memory', 100, 'Memory')):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, message):
+                boottest.start('ubuntu', 'qemu', 'uefi', **{field: value})
+        for field, value in (('network', 'bridged'), ('boot_order', 'cd')):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                boottest.start('ubuntu', 'qemu', 'uefi', **{field: value})
+
+    def test_defaults_are_safe_and_overrides_are_recorded(self):
+        test = boottest.start('ubuntu', 'qemu', 'bios', interactive=True)
+        self.assertEqual(test.summary()['settings'], {'memory': 2048, 'cpus': 2, 'disk_gb': 32, 'network': 'isolated', 'boot_order': 'disk-first', 'max_minutes': 120})
+        self.wait_for(lambda: test.state == 'waiting')
+        boottest.cancel(test.id)
+        self.wait_for(lambda: test.state in boottest.FINISHED)
+        boottest.TESTS.clear()
+        custom = boottest.start('win11', 'qemu', 'uefi', interactive=True, memory=6144, cpus=3, disk_gb=100, network='open', boot_order='network-only', max_minutes=30)
+        settings = custom.summary()['settings']
+        self.assertEqual((settings['memory'], settings['cpus'], settings['disk_gb'], settings['network'], settings['boot_order'], settings['max_minutes']), (6144, 3, 100, 'open', 'network-only', 30))
+        self.assertEqual(custom.max_runtime, 30 * 60)
+
+    def test_windows_gets_more_memory_and_disk_by_default(self):
+        test = boottest.start('win11', 'qemu', 'uefi')
+        self.assertEqual((test.memory, test.disk_gb), (4096, 64))
+
+    def test_the_machine_is_stopped_when_its_time_limit_passes(self):
+        with mock.patch.object(boottest, 'MIN_TIMEOUT', 0), mock.patch.dict(vmprovider.__dict__, {}):
+            test = boottest.start('ubuntu', 'qemu', 'bios', interactive=True, max_minutes=5)
+        test.max_runtime = 0.3
+        self.wait_for(lambda: test.state in boottest.FINISHED, 6)
+        self.assertIn('time limit', test.message)
+        self.assertTrue(self.vm.stopped)
+
+
+class GuestAddressTests(BootTestCase):
+    def test_a_test_machine_is_told_the_address_it_can_reach_and_nobody_else_is(self):
+        test = boottest.start('ubuntu', 'qemu', 'uefi', interactive=True)
+        self.wait_for(lambda: test.state == 'waiting')
+        self.assertIsNone(boottest.guest_host('127.0.0.1'), 'not claimed yet')
+        script = boottest.script_override('127.0.0.1')
+        self.assertEqual(script, f'#!ipxe\nchain http://{vmprovider.GUEST_HOST}:16001/boot/ubuntu.ipxe || exit\n', 'the isolated network cannot route the real address')
+        self.assertEqual(boottest.guest_host('127.0.0.1'), vmprovider.GUEST_HOST)
+        self.assertIsNone(boottest.guest_host(OTHER))
+        self.assertIsNone(boottest.script_override(OTHER))
+
+    def test_only_loopback_counts_as_the_machine(self):
+        test = boottest.start('ubuntu', 'qemu', 'uefi', interactive=True)
+        self.wait_for(lambda: test.state == 'waiting')
+        self.assertEqual(test.target['ips'], ['127.0.0.1', '::1'])
+        self.assertIsNone(boottest.script_override(LAN), 'a LAN machine can never claim a virtual machine test')
+
+    def test_generated_scripts_name_the_guest_address_for_that_client_only(self):
+        self.begin_vm = boottest.start('ubuntu', 'qemu', 'uefi', interactive=True)
+        self.wait_for(lambda: self.begin_vm.state == 'waiting')
+        server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), thread.join(), server.server_close()))
+
+        def get(path, client=None):
+            conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+            with mock.patch.object(pxe.App, 'client_ip', client, create=True) if client else mock.patch.object(pxe.App, 'extra', None, create=True):
+                conn.request('GET', path)
+                response = conn.getresponse()
+                return response.status, response.read().decode()
+
+        status, body = get('/boot.ipxe')
+        self.assertIn(f'http://{vmprovider.GUEST_HOST}:16001/boot/ubuntu.ipxe', body)
+        status, body = get('/boot/ubuntu.ipxe')
+        self.assertEqual(status, 200)
+        self.assertIn(f'http://{vmprovider.GUEST_HOST}:16001/', body)
+        self.assertNotIn('192.0.2.10', body, 'the real address is unreachable from the isolated network')
+        status, body = get('/boot.ipxe', client=OTHER)
+        self.assertIn(':mode-select', body)
+        self.assertNotIn(vmprovider.GUEST_HOST, body, 'everyone else keeps seeing the real address')
+
+
+class ForwarderTests(unittest.TestCase):
+    def test_the_bridge_connects_stdin_and_stdout_to_a_fixed_address(self):
+        import os
+        import socket as socket_module
+        server = socket_module.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+
+        def echo():
+            connection, _ = server.accept()
+            with connection:
+                connection.sendall(b'hello ' + connection.recv(100))
+
+        threading.Thread(target=echo, daemon=True).start()
+        read_end, write_end = os.pipe()
+        out_read, out_write = os.pipe()
+        os.write(write_end, b'world')
+        os.close(write_end)
+        upstream = socket_module.create_connection(server.getsockname(), timeout=5)
+        from ollypxe import vmforward
+        vmforward.bridge(upstream, stdin_fd=read_end, stdout_fd=out_write)
+        os.close(out_write)
+        self.assertEqual(os.read(out_read, 100), b'hello world')
+        server.close()
+
+    def test_wrong_usage_or_an_unreachable_destination_fails_quietly(self):
+        from ollypxe import vmforward
+        self.assertEqual(vmforward.main(['vmforward']), 2)
+        self.assertEqual(vmforward.main(['vmforward', '127.0.0.1', '1']), 1)
+        self.assertEqual(vmforward.main(['vmforward', '127.0.0.1', 'not-a-port']), 1)
+
+
 class ConsoleInputTests(unittest.TestCase):
     def test_keys_pointer_buttons_and_wheel_become_qmp_events(self):
         events = vmprovider.qmp_input_events([
@@ -413,14 +656,14 @@ class QemuProviderTests(unittest.TestCase):
             ovmf = (Path(tmp) / 'CODE.fd', Path(tmp) / 'VARS.fd')
             for path in ovmf:
                 path.write_bytes(b'fw')
-            test = type('T', (), {'firmware': 'uefi', 'kind': 'windows', 'memory': 4096, 'cpus': 2})()
+            test = type('T', (), {'firmware': 'uefi', 'kind': 'windows', 'memory': 4096, 'cpus': 2, 'network': 'isolated', 'boot_order': 'network-only', 'disk_gb': 64})()
             with mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu-system-x86_64'), mock.patch.object(vmprovider.LocalQemu, 'ovmf', return_value=ovmf):
                 uefi = provider.command(test, tftp)
                 test.firmware, test.kind = 'bios', 'linux-casper'
                 bios = provider.command(test, tftp)
         self.assertTrue(all(isinstance(part, str) for part in uefi + bios))
-        self.assertIn(f'user,id=n0,tftp={tftp},bootfile=ipxe.efi', uefi)
-        self.assertIn(f'user,id=n0,tftp={tftp},bootfile=undionly.kpxe', bios)
+        self.assertTrue(next(p for p in uefi if p.startswith('user,id=n0')).endswith('') and f'tftp={tftp},bootfile=ipxe.efi' in next(p for p in uefi if p.startswith('user,id=n0')))
+        self.assertIn(f'tftp={tftp},bootfile=undionly.kpxe', next(p for p in bios if p.startswith('user,id=n0')))
         self.assertIn('q35', uefi)
         self.assertIn('pc', bios)
         self.assertIn('e1000e,netdev=n0,mac=52:54:00:12:34:56', uefi, 'Windows PE has an inbox driver for e1000e')
@@ -436,8 +679,8 @@ class QemuProviderTests(unittest.TestCase):
             (tftp / 'undionly.kpxe').write_bytes(b'x')
             provider = vmprovider.LocalQemu()
             provider.work = Path(tmp)
-            plain = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 2, 'interactive': False})()
-            live = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 2, 'interactive': True})()
+            plain = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 2, 'network': 'isolated', 'boot_order': 'network-only', 'disk_gb': 32})()
+            live = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 2, 'network': 'isolated', 'boot_order': 'disk-first', 'disk_gb': 32})()
             with mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu'):
                 one_shot, interactive = provider.command(plain, tftp), provider.command(live, tftp)
         self.assertIn('order=n', one_shot)
@@ -450,7 +693,7 @@ class QemuProviderTests(unittest.TestCase):
     def test_missing_first_stage_file_is_explained(self):
         provider = vmprovider.LocalQemu()
         provider.work = Path('/nonexistent')
-        test = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 1})()
+        test = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 1, 'network': 'isolated', 'boot_order': 'network-only', 'disk_gb': 8})()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu'):
             with self.assertRaisesRegex(ValueError, 'undionly.kpxe is missing'):
                 provider.command(test, Path(tmp))

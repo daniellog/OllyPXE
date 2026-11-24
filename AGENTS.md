@@ -20,7 +20,7 @@ detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
   - [6. EFI handover and netconsole telemetry](#6-efi-handover-and-netconsole-telemetry)
 - [Testing](#testing)
 - [Security and quality tooling](#security-and-quality-tooling)
-- [Try an ISO (boot tests)](#try-an-iso-boot-tests)
+- [Test ISO](#test-iso)
 - [Installation and packaging](#installation-and-packaging)
 - [Deployment](#deployment)
 <!-- tocstop -->
@@ -33,7 +33,7 @@ detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
 | `assets/` | Files served at runtime: logo, icons, iPXE menu backgrounds, `grub.efi` |
 | `config/` | `smb-pxe.conf` (rendered with local paths by `ollypxe/services.py`) and `dnsmasq-pxe.conf` (used by the split layout), baked into the image at `/app/config/` |
 | `ipxe/` | First-stage bootloader build: `build-ipxe.sh`, `embed.ipxe`, patches; compiled into the image by the `Dockerfile` |
-| `docs/` | Install guides per platform (`docs/install/`), `boot-tests.md` and `troubleshooting.md` |
+| `docs/` | Install guides per platform (`docs/install/`), `test-iso.md` and `troubleshooting.md` |
 | `packaging/` | `linux/install.sh`, `proxmox/create-lxc.sh`, `unraid/olly-pxe.xml`, `portainer/templates.json` |
 | `scripts/` | Developer tools (`generate_menu_png.py`, `generate_favicon.py`, `update_toc.py`); not part of the image |
 | `tests/` | Test suite; see [tests/README.md](tests/README.md) |
@@ -116,15 +116,17 @@ gitleaks detect --source .                                            # secrets,
 hadolint Dockerfile                                                   # Dockerfile lint
 ```
 
-## Try an ISO (boot tests)
+## Test ISO
 
-`ollypxe/boottest.py` (engine) and `ollypxe/vmprovider.py` (where the machine comes from) implement the **Try an ISO** page. Rules:
+`ollypxe/boottest.py` (engine) and `ollypxe/vmprovider.py` (where the machine comes from) implement the **Test ISO** page. Rules:
 
-- **One-shot, one client.** A test only ever replaces `/boot.ipxe` for the client it claimed (`script_override`), and only one test runs at a time. Never make it affect other clients, and keep the rule that virtual-machine tests accept only this host's own addresses.
+- **One-shot, one client.** A test only ever replaces `/boot.ipxe` for the client it claimed (`script_override`), and only one test runs at a time. Never make it affect other clients, and keep the rule that virtual-machine tests accept only loopback (`vmprovider.local_addresses()`): a LAN machine must never be able to claim one.
 - **Admins start tests**, through `POST_ADMIN` (CSRF-checked). Read access follows the normal login rule.
 - **No shell, ever.** The QEMU command is a fixed argument list built from validated values (`firmware` is an enum, memory/CPUs/timeout are clamped integers, the profile must exist). Do not interpolate user text into it.
 - **Evidence over screens.** The boot check comes from what the server saw; screen text only upgrades `delivered` to `booted`. Every line iPXE prints must be discarded before looking for guest text (`IPXE_LINE`): a live run once reported a booted guest while iPXE was still downloading the initrd.
-- **Interactive machines outlive the verdict.** A failed or stuck boot check must not stop the machine (the user is watching the console); only Stop, a shut down, or `MAX_RUNTIME` end it. Console input is whitelisted in `vmprovider.KEYS`/`qmp_input_events`; never forward free text to QMP.
+- **Interactive machines outlive the verdict.** A failed or stuck boot check must not stop the machine (the user is watching the console); only Stop, a shut down, or its time limit (`max_runtime`, set by the user within `vmprovider.limits()`) end it. Console input is whitelisted in `vmprovider.KEYS`/`qmp_input_events`; never forward free text to QMP.
+- **The sandbox is a security boundary; do not weaken it.** The ISO runs untrusted code. `LocalQemu` must keep: the isolated network by default (`restrict=on`, reaching only the two `guestfwd` forwards to `10.0.2.100`), an unprivileged user (`drop_target`), an empty environment (OllyPXE's own holds its secrets), a private `0700` work folder, `-nodefaults` with the minimal device list, `-sandbox on`, and the `prlimit` caps plus the memory and disk checks (`preflight`). Anything that adds a device, a host path, a forward, an environment variable or a capability needs a stated reason and a test in `SandboxTests`. The `open` network and `OLLY_PXE_VM_SANDBOX=off` are explicit, documented, user choices, never defaults.
+- **Scripts for a test machine name its own address.** The isolated network cannot route `OLLY_PXE_HOST`, so while answering a claimed test client `config.HOST_OVERRIDE` makes every generated script use `vmprovider.GUEST_HOST`. New code that builds a URL for the client must use `config.advertised_host()`, not `config.HOST`. The boot files' last-resort `chain tftp://${next-server}/olly.ipxe` (see `ipxe/embed.ipxe`) is how the isolated machine finds the server; keep it.
 - **A new hypervisor is a new provider class** in `vmprovider.py` (`available`, `start`, `alive`, `screenshot`, `stop`, `manages_vm`, `screenshots`); the engine does not change.
 - Tests: `tests/test_boottest.py` (no VM needed) and `tests/e2e/test_vm_boot_tests.py` (real QEMU, opt-in).
 
