@@ -22,6 +22,9 @@ USERNAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$')
 
 LOCK = threading.RLock()
 RECENT_BOOTS = []
+# Callbacks for boot events and kernel messages (used by boot tests); each gets the same arguments as record_*().
+BOOT_OBSERVERS = []
+KERNEL_OBSERVERS = []
 SESSIONS = {}
 SESSION_TTL = 8 * 60 * 60
 AUTH_FAIL_LOG = {}
@@ -129,6 +132,11 @@ def current_user(username):
 def record_boot(client_ip, label, stage='menu', details=''):
     now = time.time()
     LOG.info('[Boot] %s - %s%s (stage: %s)', client_ip, label, f' ({details})' if details else '', stage)
+    for observer in BOOT_OBSERVERS:
+        try:
+            observer(client_ip, label, stage, details)
+        except Exception:
+            LOG.exception('Boot observer failed')
     with LOCK:
         RECENT_BOOTS.insert(0, {'ip': client_ip, 'label': label, 'stage': stage, 'details': details, 'time': now})
         del RECENT_BOOTS[20:]
@@ -165,6 +173,11 @@ def record_kernel_log(client_ip, message):
     message = message.strip()[:KERNEL_LOG_MAX_CHARS]
     if not message or not rate_allow('kernel-log', client_ip, *KERNEL_LOG_LIMIT):
         return False
+    for observer in KERNEL_OBSERVERS:
+        try:
+            observer(client_ip, message)
+        except Exception:
+            LOG.exception('Kernel log observer failed')
     try:
         with auth_db() as connection:
             connection.execute('BEGIN IMMEDIATE')

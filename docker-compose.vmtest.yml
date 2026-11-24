@@ -1,0 +1,15 @@
+# Add boot-test support (QEMU virtual machines created from the web page) to the default install:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.vmtest.yml up -d --build
+#
+# This builds the image with QEMU, UEFI firmware and OCR included and passes the host's /dev/kvm through, which makes
+# the test machines fast. Remove the `devices` lines if the host has no /dev/kvm; tests then run, slowly, without it.
+services:
+  olly-pxe:
+    image: olly-pxe:vmtest
+    build:
+      context: .
+      args:
+        VM_TESTS: "1"
+    devices:
+      - /dev/kvm

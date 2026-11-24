@@ -1,0 +1,367 @@
+import base64
+import http.client
+import json
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zlib
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from ollypxe import boottest, config, vmprovider
+from tests import pxe_compat as pxe
+
+LAN = '192.0.2.50'
+OTHER = '192.0.2.99'
+UBUNTU = {'slug': 'ubuntu', 'title': 'Ubuntu Desktop 24.04', 'kind': 'linux-casper', 'filename': 'ubuntu.iso', 'enabled': False}
+WINDOWS = {'slug': 'win11', 'title': 'Windows 11', 'kind': 'windows', 'filename': 'win11.iso', 'enabled': True}
+
+
+class FakeProvider:
+    """A provider with no machine behind it, so the engine can be driven from the test."""
+    name = 'manual'
+    manages_vm = False
+    screenshots = False
+
+    def __init__(self):
+        self.started = self.stopped = False
+
+    def available(self):
+        return True, ''
+
+    def start(self, test):
+        self.started = True
+
+    def waiting_message(self, test):
+        return 'waiting'
+
+    def alive(self):
+        return True
+
+    def screenshot(self):
+        return None
+
+    def stop(self):
+        self.stopped = True
+
+
+class BootTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        patches = [
+            mock.patch.multiple(pxe, ROOT=root, AUTH_DB=root / 'users.sqlite3', PASSWORD='secret'),
+            mock.patch.object(pxe, 'profiles', side_effect=lambda: [dict(UBUNTU), dict(WINDOWS)]),
+            mock.patch.object(boottest, 'POLL_SECONDS', 0.02),
+            mock.patch.object(boottest, 'SETTLE_SECONDS', 0.2),
+            mock.patch.object(boottest, 'ocr_available', return_value=False),
+            mock.patch.object(config, 'HOST', '192.0.2.10'),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        pxe._db_mod._SCHEMA_READY.clear()
+        boottest.TESTS.clear()
+        boottest._ACTIVE = None
+        boottest._LOADED = True
+        self.addCleanup(self.reset)
+        self.fake = FakeProvider()
+        make = mock.patch.object(vmprovider, 'make_provider', side_effect=lambda name: self.fake if name == 'manual' else None)
+        make.start()
+        self.addCleanup(make.stop)
+
+    def reset(self):
+        for test in list(boottest.TESTS.values()):
+            test.cancel.set()
+        deadline = time.time() + 3
+        while boottest._ACTIVE and time.time() < deadline:
+            time.sleep(0.02)
+        boottest.TESTS.clear()
+        boottest._ACTIVE = None
+        self.tmp.cleanup()
+        pxe._db_mod._SCHEMA_READY.clear()
+        for table in (pxe.SESSIONS, pxe.LOGIN_ATTEMPTS, pxe.IP_FAILURES, pxe.RATE_BUCKETS):
+            table.clear()
+
+    def begin(self, slug='ubuntu', **kwargs):
+        test = boottest.start(slug, 'manual', kwargs.pop('firmware', 'uefi'), client_ip=kwargs.pop('client_ip', LAN), **kwargs)
+        self.wait_for(lambda: test.state == 'waiting')
+        return test
+
+    @staticmethod
+    def wait_for(condition, seconds=5):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if condition():
+                return
+            time.sleep(0.02)
+        raise AssertionError('condition not reached in time')
+
+    def client(self, ip, *events):
+        """What a booting machine does: fetch the menu, then request files."""
+        script = boottest.script_override(ip)
+        pxe._db_mod.record_boot(ip, 'iPXE menu', stage='ipxe-menu', details='Loaded main menu')
+        for stage, label, details in events:
+            pxe._db_mod.record_boot(ip, label, stage=stage, details=details)
+        return script
+
+
+class ClientMatchingTests(BootTestCase):
+    def test_only_the_target_client_skips_the_menu(self):
+        test = self.begin()
+        self.assertIsNone(boottest.script_override(OTHER), 'other machines must keep seeing the normal menu')
+        script = boottest.script_override(LAN)
+        self.assertEqual(script, '#!ipxe\nchain http://192.0.2.10:16001/boot/ubuntu.ipxe || exit\n')
+        self.assertEqual((test.state, test.claimed_ip), ('running', LAN))
+        self.assertIsNone(boottest.script_override(OTHER), 'once claimed, nobody else can join the test')
+        self.assertIsNotNone(boottest.script_override(LAN), 'the same client may fetch the menu again')
+
+    def test_next_client_mode_claims_the_first_machine_to_ask(self):
+        test = boottest.start('ubuntu', 'manual', 'bios', client_ip=None)
+        self.wait_for(lambda: test.state == 'waiting')
+        self.assertIsNotNone(boottest.script_override(OTHER))
+        self.assertEqual(test.claimed_ip, OTHER)
+
+    def test_a_profile_that_is_not_in_the_menu_can_still_be_tested(self):
+        self.begin()
+        self.assertFalse(boottest.allows(LAN, 'ubuntu'), 'not yet claimed')
+        boottest.script_override(LAN)
+        self.assertTrue(boottest.allows(LAN, 'ubuntu'))
+        self.assertFalse(boottest.allows(LAN, 'win11'))
+        self.assertFalse(boottest.allows(OTHER, 'ubuntu'))
+
+    def test_events_are_recorded_only_for_the_claimed_client(self):
+        test = self.begin()
+        self.client(OTHER, ('transfer', 'noise', 'x'))
+        self.client(LAN, ('select', 'Ubuntu', 'Profile: linux-casper'), ('transfer', 'ubuntu', 'kernel/vmlinuz'))
+        self.assertEqual([e['stage'] for e in test.events], ['ipxe-menu', 'select', 'transfer'])
+
+
+class VerdictTests(BootTestCase):
+    def test_delivery_without_a_screen_passes_after_the_client_goes_quiet(self):
+        test = self.begin()
+        self.client(LAN, ('select', 'Ubuntu', 'Profile'), ('transfer', 'ubuntu', 'kernel/vmlinuz'), ('transfer', 'ubuntu', 'kernel/initrd'))
+        self.wait_for(lambda: test.state == 'passed')
+        self.assertEqual(test.level, 'delivered')
+        self.assertIn('could not be observed', test.message)
+        self.wait_for(lambda: self.fake.stopped and boottest._ACTIVE is None)  # cleanup follows the verdict
+
+    def test_kernel_messages_prove_the_guest_started(self):
+        test = self.begin()
+        self.client(LAN, ('select', 'Ubuntu', 'Profile'), ('transfer', 'ubuntu', 'kernel/vmlinuz'))
+        pxe._db_mod.record_kernel_log(LAN, '[    0.000000] Linux version 6.8')
+        self.wait_for(lambda: test.state == 'passed')
+        self.assertEqual(test.level, 'booted')
+
+    def test_windows_needs_its_setup_scripts_as_well(self):
+        test = boottest.start('win11', 'manual', 'uefi', client_ip=LAN, timeout=60)
+        self.wait_for(lambda: test.state == 'waiting')
+        self.client(LAN, ('select', 'Windows 11', 'Profile: windows'), ('transfer', 'wimboot', 'Windows PE bootloader'))
+        time.sleep(0.5)
+        self.assertEqual(test.state, 'running', 'wimboot alone is not a finished Windows boot')
+        pxe._db_mod.record_boot(LAN, 'win11', stage='winpe', details='startup.bat requested')
+        self.wait_for(lambda: test.state == 'passed')
+
+    def test_a_machine_that_never_shows_up_fails_with_a_clear_reason(self):
+        with mock.patch.object(boottest, 'MIN_TIMEOUT', 0):
+            test = boottest.start('ubuntu', 'manual', 'uefi', client_ip=LAN, timeout=1)
+        self.wait_for(lambda: test.state == 'failed', 5)
+        self.assertIn('No client contacted OllyPXE', test.message)
+
+    def test_a_client_that_stalls_names_the_step_it_stopped_at(self):
+        with mock.patch.object(boottest, 'MIN_TIMEOUT', 0):
+            test = boottest.start('ubuntu', 'manual', 'uefi', client_ip=LAN, timeout=1)
+        self.wait_for(lambda: test.state == 'waiting')
+        self.client(LAN)
+        self.wait_for(lambda: test.state == 'failed', 5)
+        self.assertIn('Installer boot script served', test.message)
+
+    def test_cancelling_stops_the_machine_and_frees_the_slot(self):
+        test = self.begin()
+        boottest.cancel(test.id)
+        self.wait_for(lambda: test.state == 'cancelled')
+        self.wait_for(lambda: self.fake.stopped and boottest._ACTIVE is None)
+
+    def test_a_fatal_screen_fails_the_test(self):
+        test = self.begin()
+        test.screen_text = 'Kernel panic - not syncing: VFS: unable to mount root'
+        self.wait_for(lambda: test.state == 'failed')
+        self.assertIn('fatal error', test.message)
+
+    def test_ipxe_progress_lines_are_not_mistaken_for_a_booted_guest(self):
+        test = BootTestStub('Ubuntu Desktop', 'linux-casper')
+        screen = 'nttp://192.0.2.10:16001/boot/ubuntu-24-04.ipxe... ok\nnttp://192.0.2.10:16001/bootf iles/ubuntu/vml inuz... ok'
+        self.assertFalse(any(w in boottest.guest_text(screen) for w in boottest.expected_words(test)))
+        self.assertTrue(any(w in boottest.guest_text(screen + '\nStarting systemd-udevd') for w in boottest.expected_words(test)))
+
+
+class BootTestStub:
+    def __init__(self, title, kind):
+        self.title, self.kind = title, kind
+
+
+class StartValidationTests(BootTestCase):
+    def test_bad_requests_are_refused_with_a_readable_message(self):
+        cases = [
+            (('nope', 'manual', 'uefi'), 'Unknown installer'),
+            (('ubuntu', 'bogus', 'uefi'), 'Unknown test method'),
+            (('ubuntu', 'manual', 'arm'), 'Firmware must be'),
+            (('ubuntu', 'manual', 'uefi', 'not-an-ip'), 'IP address'),
+        ]
+        for args, message in cases:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, message):
+                boottest.start(*args[:3], client_ip=args[3] if len(args) > 3 else None)
+        for field, value in (('timeout', 5), ('memory', 99999999), ('cpus', 0), ('memory', 'lots')):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                boottest.start('ubuntu', 'manual', 'uefi', **{field: value})
+
+    def test_only_one_test_runs_at_a_time(self):
+        self.begin()
+        with self.assertRaisesRegex(ValueError, 'already running'):
+            boottest.start('win11', 'manual', 'uefi')
+
+    def test_an_unavailable_method_explains_why(self):
+        self.fake.available = lambda: (False, 'QEMU is not installed')
+        with self.assertRaisesRegex(ValueError, 'QEMU is not installed'):
+            boottest.start('ubuntu', 'manual', 'uefi')
+
+    def test_finished_tests_are_kept_across_restarts(self):
+        test = self.begin()
+        boottest.cancel(test.id)
+        self.wait_for(lambda: test.state == 'cancelled')
+        boottest.TESTS.clear()
+        boottest._LOADED = False
+        again = boottest.get(test.id)
+        self.assertEqual((again.state, again.slug), ('cancelled', 'ubuntu'))
+
+
+class QemuProviderTests(unittest.TestCase):
+    def test_command_never_uses_a_shell_and_boots_from_the_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tftp = Path(tmp) / 'tftp'
+            tftp.mkdir()
+            for name in ('ipxe.efi', 'undionly.kpxe'):
+                (tftp / name).write_bytes(b'x')
+            provider = vmprovider.LocalQemu()
+            provider.work = Path(tmp) / 'work'
+            provider.work.mkdir()
+            ovmf = (Path(tmp) / 'CODE.fd', Path(tmp) / 'VARS.fd')
+            for path in ovmf:
+                path.write_bytes(b'fw')
+            test = type('T', (), {'firmware': 'uefi', 'kind': 'windows', 'memory': 4096, 'cpus': 2})()
+            with mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu-system-x86_64'), mock.patch.object(vmprovider.LocalQemu, 'ovmf', return_value=ovmf):
+                uefi = provider.command(test, tftp)
+                test.firmware, test.kind = 'bios', 'linux-casper'
+                bios = provider.command(test, tftp)
+        self.assertTrue(all(isinstance(part, str) for part in uefi + bios))
+        self.assertIn(f'user,id=n0,tftp={tftp},bootfile=ipxe.efi', uefi)
+        self.assertIn(f'user,id=n0,tftp={tftp},bootfile=undionly.kpxe', bios)
+        self.assertIn('q35', uefi)
+        self.assertIn('pc', bios)
+        self.assertIn('e1000e,netdev=n0,mac=52:54:00:12:34:56', uefi, 'Windows PE has an inbox driver for e1000e')
+        self.assertIn('virtio-net-pci,netdev=n0,mac=52:54:00:12:34:56', bios)
+        self.assertEqual(uefi[uefi.index('-m') + 1], '4096')
+        self.assertIn('order=n', bios)
+        self.assertEqual(bios[bios.index('-display') + 1], 'none')
+
+    def test_missing_first_stage_file_is_explained(self):
+        provider = vmprovider.LocalQemu()
+        provider.work = Path('/nonexistent')
+        test = type('T', (), {'firmware': 'bios', 'kind': '', 'memory': 2048, 'cpus': 1})()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(vmprovider.LocalQemu, 'binary', return_value='/usr/bin/qemu'):
+            with self.assertRaisesRegex(ValueError, 'undionly.kpxe is missing'):
+                provider.command(test, Path(tmp))
+
+    def test_unavailable_without_qemu(self):
+        with mock.patch.object(vmprovider.LocalQemu, 'binary', return_value=None):
+            ok, reason = vmprovider.LocalQemu().available()
+        self.assertFalse(ok)
+        self.assertIn('QEMU is not installed', reason)
+
+    def test_local_guests_are_recognised_by_addresses_that_lan_machines_never_have(self):
+        addresses = vmprovider.local_addresses()
+        self.assertIn('127.0.0.1', addresses)
+        self.assertNotIn(LAN, addresses)
+
+    def test_screendump_is_converted_to_a_valid_png(self):
+        pixels = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30])
+        png = vmprovider.ppm_to_png(b'P6\n# made by qemu\n2 2\n255\n' + pixels)
+        self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n')
+        width, height = struct.unpack('>II', png[16:24])
+        self.assertEqual((width, height), (2, 2))
+        data = png[png.index(b'IDAT') + 4:png.index(b'IEND') - 8]
+        rows = zlib.decompress(data)
+        self.assertEqual(rows, b'\x00' + pixels[:6] + b'\x00' + pixels[6:])
+        with self.assertRaises(ValueError):
+            vmprovider.ppm_to_png(b'P6\n2 2\n255\nshort')
+
+
+class ApiTests(BootTestCase):
+    def setUp(self):
+        super().setUp()
+        pxe.create_user('operator', 'operator-password-1', 'user')
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(lambda: (self.server.shutdown(), self.thread.join(), self.server.server_close()))
+
+    def request(self, path, method='GET', body=None, user='admin', password='secret'):
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+        headers = {'Authorization': 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()} if user else {}
+        data = json.dumps(body).encode() if body is not None else (b'' if method == 'POST' else None)
+        if method == 'POST':
+            headers['Content-Type'] = 'application/json'
+        conn.request(method, path, body=data, headers=headers)
+        response = conn.getresponse()
+        payload = response.read()
+        conn.close()
+        return response.status, dict(response.getheaders()), payload
+
+    def test_everything_requires_a_login_and_starting_requires_an_admin(self):
+        for method, path in (('GET', '/api/boot-tests'), ('POST', '/api/boot-tests'), ('GET', '/api/boot-tests/0123456789ab')):
+            self.assertEqual(self.request(path, method, {} if method == 'POST' else None, user=None)[0], 401, path)
+        operator = dict(user='operator', password='operator-password-1')
+        self.assertEqual(self.request('/api/boot-tests', **operator)[0], 200, 'read-only users may look')
+        self.assertEqual(self.request('/api/boot-tests', 'POST', {'slug': 'ubuntu', 'provider': 'manual', 'firmware': 'uefi'}, **operator)[0], 403)
+        self.assertEqual(self.request('/api/boot-tests/0123456789ab/cancel', 'POST', **operator)[0], 403)
+
+    def test_start_inspect_and_cancel_over_http(self):
+        status, _, body = self.request('/api/boot-tests', 'POST', {'slug': 'ubuntu', 'provider': 'manual', 'firmware': 'bios', 'client_ip': LAN})
+        self.assertEqual(status, 202, body)
+        test_id = json.loads(body)['id']
+        self.wait_for(lambda: boottest.get(test_id).state == 'waiting')
+        listing = json.loads(self.request('/api/boot-tests')[2])
+        self.assertEqual([t['id'] for t in listing['tests']], [test_id])
+        self.assertEqual({p['slug'] for p in listing['profiles']}, {'ubuntu', 'win11'})
+        self.assertIn('manual', {p['name'] for p in listing['capabilities']['providers']})
+        detail = json.loads(self.request('/api/boot-tests/' + test_id)[2])
+        self.assertEqual((detail['state'], detail['firmware']), ('waiting', 'bios'))
+        self.assertEqual(self.request('/api/boot-tests/' + test_id + '/screen.png')[0], 404, 'no screenshot yet')
+        self.assertEqual(self.request('/api/boot-tests', 'POST', {'slug': 'win11', 'provider': 'manual', 'firmware': 'uefi'})[0], 400, 'second concurrent test')
+        self.assertEqual(self.request('/api/boot-tests/' + test_id + '/cancel', 'POST')[0], 202)
+        self.wait_for(lambda: boottest.get(test_id).state == 'cancelled')
+
+    def test_the_menu_is_replaced_only_for_the_test_client(self):
+        self.begin()
+        status, _, body = self.request('/boot.ipxe', user=None)
+        self.assertIn(b':mode-select', body, 'a client that is not the target gets the normal menu')
+        with mock.patch.object(pxe.App, 'client_ip', LAN, create=True):
+            status, _, body = self.request('/boot.ipxe', user=None)
+        self.assertEqual(body, b'#!ipxe\nchain http://192.0.2.10:16001/boot/ubuntu.ipxe || exit\n')
+
+    def test_ids_and_paths_are_validated(self):
+        for path in ('/api/boot-tests/../users', '/api/boot-tests/zzzzzzzzzzzz', '/api/boot-tests/0123456789ab/other', '/api/boot-tests/0123456789ab'):
+            self.assertEqual(self.request(path)[0], 404, path)
+        self.assertEqual(self.request('/api/boot-tests', 'POST', {'slug': 'ubuntu', 'provider': 'manual', 'firmware': 'uefi', 'memory': 'x' * 50})[0], 400)
+
+
+if __name__ == '__main__':
+    unittest.main()

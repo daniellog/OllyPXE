@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import ollypxe.tasks as tasks
 import ollypxe.web as web
-from ollypxe import config, diagnostics
+from ollypxe import boottest, config, diagnostics, vmprovider
 from ollypxe.adapters import boot_script, casper_cifs_hook_cpio, dracut_cifs_hook_cpio, grub_config, winpe_startup_script
 from ollypxe.db import (
     AUTH_FAIL_DEBOUNCE_SEC,
@@ -472,11 +472,15 @@ class App(BaseHTTPRequestHandler):
 
     def get_boot_menu(self):
         record_boot(self.client_ip, 'iPXE menu', stage='ipxe-menu', details='Loaded main menu')
+        direct = boottest.script_override(self.client_ip)
+        if direct:
+            self.reply(200, direct)
+            return
         items = [p for p in profiles() if p.get('enabled')]
         self.reply(200, boot_menu(items, load_settings(), config.HOST, config.PORT, profile_category))
 
     def get_boot_script(self, slug):
-        p = next((p for p in profiles() if p['slug'] == slug and p.get('enabled')), None)
+        p = next((p for p in profiles() if p['slug'] == slug and (p.get('enabled') or boottest.allows(self.client_ip, slug))), None)
         if not p:
             self.send_error(404)
             return
@@ -485,7 +489,7 @@ class App(BaseHTTPRequestHandler):
 
     def get_grub_config(self, slug):
         enabled = [pr for pr in profiles() if pr.get('enabled')]
-        p = next((pr for pr in enabled if pr['slug'] == slug), None)
+        p = next((pr for pr in profiles() if pr['slug'] == slug and (pr.get('enabled') or boottest.allows(self.client_ip, slug))), None)
         if not p and slug == 'default' and enabled:
             p = enabled[0]
         if not p:
@@ -624,6 +628,60 @@ class App(BaseHTTPRequestHandler):
         if self.auth():
             self.reply_json(200, diagnostics.collect())
 
+    def get_boot_tests(self):
+        if not self.auth():
+            return
+        self.reply_json(200, {
+            'capabilities': vmprovider.capabilities(),
+            'profiles': [{'slug': p['slug'], 'title': p.get('title') or p.get('name') or p['slug'], 'kind': p.get('kind', ''), 'enabled': bool(p.get('enabled')), 'memory': vmprovider.default_memory(p)} for p in profiles()],
+            'tests': boottest.listing(),
+        })
+
+    def get_boot_test(self, leaf):
+        if not self.auth():
+            return
+        test_id, _, rest = leaf.partition('/')
+        test = boottest.get(test_id) if re.fullmatch(r'[0-9a-f]{12}', test_id) else None
+        if not test or rest not in ('', 'screen.png'):
+            self.send_error(404)
+            return
+        if rest == 'screen.png':
+            with LOCK:
+                png = test.screen
+            if not png:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(png)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(png)
+            return
+        with LOCK:
+            self.reply_json(200, test.summary(detail=True))
+
+    def post_boot_test(self):
+        try:
+            body = self.json_body(4096)
+            if body is None:
+                return
+            test = boottest.start(
+                str(body.get('slug', '')), str(body.get('provider', '')), str(body.get('firmware', '')), client_ip=body.get('client_ip') or None,
+                memory=body.get('memory'), cpus=body.get('cpus'), timeout=body.get('timeout'), user=self.user['username'],
+            )
+            event('Boot test started', f'{test.title} ({test.provider}, {test.firmware})')
+            self.reply_json(202, test.summary())
+        except (ValueError, KeyError) as exc:
+            self.reply_error_json(exc)
+
+    def post_boot_test_cancel(self, test_id):
+        try:
+            boottest.cancel(test_id)
+            self.reply_json(202, {'cancelling': test_id})
+        except ValueError as exc:
+            self.reply_error_json(exc, 404)
+
     def get_driver_catalog(self):
         if self.auth():
             self.reply_json(200, driver_catalog_status())
@@ -661,6 +719,7 @@ class App(BaseHTTPRequestHandler):
         '/api/users': get_users,
         '/api/catalog': get_catalog,
         '/api/diagnostics': get_diagnostics,
+        '/api/boot-tests': get_boot_tests,
         '/api/drivers/catalog': get_driver_catalog,
         '/': get_index,
         '/setup': get_setup,
@@ -669,6 +728,7 @@ class App(BaseHTTPRequestHandler):
     GET_PREFIX = (
         ('/boot/', '.ipxe', get_boot_script),
         ('/grub/', '.cfg', get_grub_config),
+        ('/api/boot-tests/', '', get_boot_test),
         ('/assets/', '', get_asset),
         ('/isos/', '', get_iso),
         ('/bootfiles/', '', get_bootfile),
@@ -693,6 +753,10 @@ class App(BaseHTTPRequestHandler):
         match = re.fullmatch(r'/api/users/([A-Za-z0-9._-]{3,64})/(password|enabled|delete)', path)
         if match:
             self.post_user_action(*match.groups())
+            return
+        match = re.fullmatch(r'/api/boot-tests/([0-9a-f]{12})/cancel', path)
+        if match:
+            self.post_boot_test_cancel(match.group(1))
             return
         match = re.fullmatch(r'/api/drivers/([A-Za-z0-9._-]{1,200})/delete', path)
         if match:
@@ -953,6 +1017,7 @@ class App(BaseHTTPRequestHandler):
         '/api/catalog/refresh': post_catalog_refresh,
         '/api/settings': post_settings,
         '/api/users': post_user_create,
+        '/api/boot-tests': post_boot_test,
         '/api/fetch': post_fetch,
         '/api/drivers/fetch': post_driver_fetch,
         **dict.fromkeys(('/api/deploy', '/api/undeploy', '/api/toggle', '/api/delete', '/api/rename', '/api/scan'), post_iso_action),

@@ -48,6 +48,15 @@ RUN apt-get update \
         tini \
  && rm -rf /var/lib/apt/lists/*
 
+# Optional: `--build-arg VM_TESTS=1` adds QEMU, UEFI firmware and OCR so the Boot tests page can create a disposable
+# virtual machine and read its screen. Left out by default because it roughly doubles the image size.
+ARG VM_TESTS=0
+RUN if [ "$VM_TESTS" = "1" ]; then \
+        apt-get update \
+     && apt-get install -y --no-install-recommends qemu-system-x86 ipxe-qemu ovmf tesseract-ocr \
+     && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 WORKDIR /app
 COPY olly_pxe.py ./
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/olly-pxe/

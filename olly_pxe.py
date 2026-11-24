@@ -6,7 +6,7 @@ import signal
 import threading
 from http.server import ThreadingHTTPServer
 
-from ollypxe import services
+from ollypxe import boottest, services
 from ollypxe.config import HOST, PORT, host_is_suspect
 from ollypxe.db import PASSWORD, setup_needed, setup_token
 from ollypxe.detector import SCAN_VERSION
@@ -38,6 +38,7 @@ def main():
     try:
         server.serve_forever()
     finally:
+        boottest.stop_all()
         services.stop_all()
 
 
