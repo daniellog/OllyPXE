@@ -13,6 +13,9 @@ build
 data
 tests
 scripts
-ipxe
 README.md
 AGENTS.md
+assets/olly
+docs
+packaging
+*.md.original

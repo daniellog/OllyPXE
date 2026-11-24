@@ -1,0 +1,104 @@
+# OllyPXE, split layout (advanced): the same image run as three containers.
+#
+# Most people want docker-compose.yml, which runs everything in one container. Use this layout when you
+# want the file share and TFTP in their own containers, e.g. to publish them on different interfaces.
+# You place undionly.kpxe, ipxe.efi and wimboot in the data directory yourself.
+#
+#   docker compose -f docker-compose.split.yml up -d --build
+#
+#   pxe   - the HTTP manager / iPXE menu server     (external :16001)
+#   tftp  - dnsmasq serving undionly.kpxe, ipxe.efi (external :69/udp, host net)
+#   smb   - smbd sharing extracted Windows media    (external :139, :445)
+#
+# All three run from the same image. Persistent state lives on the host so a
+# container can be recreated without losing profiles, extracted media or ISOs.
+#
+services:
+  pxe:
+    image: olly-pxe:latest
+    build: .
+    container_name: olly-pxe
+    restart: unless-stopped
+    env_file: .env
+    security_opt:
+      - no-new-privileges:true
+    # Least privilege: no capabilities beyond reading/writing the root-owned library
+    # and extracted media, and an immutable root filesystem (scratch space is tmpfs).
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE, FOWNER]
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g
+    # Note: Running as root (default UID:GID 0:0) is required for full functionality:
+    # 7z extraction, loop mounting ISOs, and writing to root-owned volume mounts.
+    # Non-root UID/GID can be configured via OLLY_PXE_UID and OLLY_PXE_GID if host volume
+    # permissions allow.
+    user: "${OLLY_PXE_UID:-0}:${OLLY_PXE_GID:-0}"
+    environment:
+      OLLY_PXE_ROOT: /var/lib/olly-pxe
+      OLLY_PXE_ISO_DIR: /mnt/isos
+      # TFTP and SMB run in their own containers below, so the manager must not start its own.
+      OLLY_PXE_TFTP: "off"
+      OLLY_PXE_SMB: "off"
+      OLLY_PXE_DOCKER_LOG_DIR: /docker-logs
+      OLLY_PXE_TRUSTED_PROXIES: "${OLLY_PXE_TRUSTED_PROXIES:-}"
+    ports:
+      - "${OLLY_PXE_PORT:-16001}:16001"
+      - "${OLLY_PXE_NETCONSOLE_PORT:-6666}:6666/udp"
+    volumes:
+      - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
+      - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos"
+      # Opt-in: set OLLY_DOCKER_LOG_DIR=/var/lib/docker/containers to let the UI tail this
+      # container's log. That mount exposes every container's logs on the host to this
+      # service, so it defaults to an empty directory and the UI falls back to a hint.
+      - "${OLLY_DOCKER_LOG_DIR:-/var/empty}:/docker-logs:ro"
+    # The docker.sh host defaults to the journald driver; use json-file here so
+    # the log file above exists and can be tailed from inside the container.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:16001/healthz',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks: [pxe]
+
+  tftp:
+    image: olly-pxe:latest
+    container_name: olly-pxe-tftp
+    restart: unless-stopped
+    # Host networking so dnsmasq binds the host's own interface on UDP 69. Your
+    # existing DHCP server stays the only DHCP server; this is TFTP only (port=0 in config/dnsmasq-pxe.conf).
+    network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    command: ["dnsmasq", "--keep-in-foreground", "--log-facility=-", "--conf-file=/app/config/dnsmasq-pxe.conf"]
+    volumes:
+      - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
+    depends_on: [pxe]
+
+  smb:
+    image: olly-pxe:latest
+    container_name: olly-pxe-smb
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - sh
+      - -c
+      - mkdir -p /run/samba /var/log/samba /var/lib/samba/private /var/cache/samba &&
+        exec smbd --foreground --no-process-group --configfile=/app/config/smb-pxe.conf
+    ports:
+      - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:139:139"
+      - "${OLLY_PXE_SMB_BIND:-0.0.0.0}:445:445"
+    volumes:
+      - "${OLLY_PXE_DATA_DIR:-/var/lib/olly-pxe}:/var/lib/olly-pxe"
+      - "${OLLY_PXE_ISO_DIR_HOST:-/mnt/isos}:/mnt/isos:ro"
+    networks: [pxe]
+
+networks:
+  pxe:
+    driver: bridge

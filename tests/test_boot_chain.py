@@ -25,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from ollypxe import services as pxe_services
 from tests import pxe_compat as pxe
 from tests.ipxe_sim import PLATFORMS, IpxeClient
 
@@ -335,7 +336,7 @@ class InfrastructureContractTests(unittest.TestCase):
         raw = self.samba_shares()['raw-isos']
         self.assertEqual(raw['path'], '/mnt/isos')
         self.assertEqual(raw['guest ok'], 'yes')
-        compose = (REPO_ROOT / 'docker-compose.yml').read_text()
+        compose = (REPO_ROOT / 'docker-compose.split.yml').read_text()
         self.assertIn(':/mnt/isos:ro', compose)
         for kind in ('linux-casper', 'dracut-cifs'):
             self.assertIn(f'//{pxe.HOST}/raw-isos/x.iso', pxe.boot_script({'kind': kind, 'slug': 's', 'filename': 'x.iso'}))
@@ -352,7 +353,7 @@ class InfrastructureContractTests(unittest.TestCase):
         provided = []  # (image path, repo path)
         for line in (REPO_ROOT / 'Dockerfile').read_text().splitlines():
             parts = line.split()
-            if not parts or parts[0] != 'COPY':
+            if not parts or parts[0] != 'COPY' or any(part.startswith('--from=') for part in parts):
                 continue
             *sources, destination = parts[1:]
             base = destination if destination.startswith('/') else '/app/' + destination.removeprefix('./')
@@ -361,7 +362,7 @@ class InfrastructureContractTests(unittest.TestCase):
                 is_dir = (REPO_ROOT / source).is_dir()
                 target = base.rstrip('/') if is_dir else (base.rstrip('/') + '/' + Path(source).name if base.endswith('/') or base == '/app' else base)
                 provided.append((target, REPO_ROOT / source))
-        compose = (REPO_ROOT / 'docker-compose.yml').read_text()
+        compose = (REPO_ROOT / 'docker-compose.split.yml').read_text()
         container_paths = re.findall(r'=(/app/[\w./-]+)', compose)
         self.assertTrue(container_paths)
         for container_path in container_paths:
@@ -369,7 +370,31 @@ class InfrastructureContractTests(unittest.TestCase):
                 container_path == image or (repo.is_dir() and container_path.startswith(image + '/') and (repo / container_path[len(image) + 1:]).exists())
                 for image, repo in provided
             )
-            self.assertTrue(found, f'docker-compose.yml uses {container_path}, which the Dockerfile does not provide')
+            self.assertTrue(found, f'docker-compose.split.yml uses {container_path}, which the Dockerfile does not provide')
+
+    def test_split_layout_leaves_tftp_and_smb_to_their_own_containers(self):
+        compose = (REPO_ROOT / 'docker-compose.split.yml').read_text()
+        self.assertIn('OLLY_PXE_TFTP: "off"', compose)
+        self.assertIn('OLLY_PXE_SMB: "off"', compose)
+
+    def test_default_compose_needs_no_configuration(self):
+        compose = (REPO_ROOT / 'docker-compose.yml').read_text()
+        self.assertIn('network_mode: host', compose, 'PXE clients must reach TFTP/proxy-DHCP on the real network')
+        self.assertNotIn('env_file', compose, 'a .env file must be optional')
+        self.assertEqual(len(re.findall(r'^  [\w-]+:$', compose.split('services:')[1].split('volumes:')[0], re.M)), 1, 'one container')
+        self.assertFalse(re.findall(r'\$\{[A-Z_]+\}', compose), 'every variable needs a default so `docker compose up` works untouched')
+        self.assertIn('read_only: true', compose)
+        for path in ('/run', '/var/lib/samba', '/var/log/samba', '/var/cache/samba'):
+            self.assertIn('- ' + path + '\n', compose, f'{path} must be writable tmpfs under read_only')
+
+    def test_image_bundles_the_boot_files_the_server_seeds(self):
+        dockerfile = (REPO_ROOT / 'Dockerfile').read_text()
+        self.assertIn(str(pxe_services.DEFAULTS_DIR) + '/tftp/', dockerfile)
+        self.assertIn(str(pxe_services.DEFAULTS_DIR) + '/assets/wimboot', dockerfile)
+        self.assertIn(str(pxe_services.DEFAULTS_DIR) + '/assets/grub.efi', dockerfile)
+        self.assertRegex(dockerfile, r'ADD --checksum=sha256:[0-9a-f]{64}\s+\\?\s*https://github\.com/ipxe/wimboot/', 'wimboot must be pinned and verified')
+        self.assertIn('dnsmasq', dockerfile)
+        self.assertIn('samba', dockerfile)
 
     def test_license_and_the_dedication_to_olly_ship_with_the_project(self):
         self.assertIn('Apache License', (REPO_ROOT / 'LICENSE').read_text())

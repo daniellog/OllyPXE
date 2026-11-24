@@ -190,7 +190,6 @@ def start_all(root, isos):
     seeded = seed_defaults(root)
     if seeded:
         LOG.info('Installed bundled boot files into %s: %s', root, ', '.join(seeded))
-    RUN_DIR.mkdir(parents=True, exist_ok=True)
     interface = os.getenv('OLLY_PXE_INTERFACE', '').strip()
     proxy = os.getenv('OLLY_PXE_PROXY_DHCP', 'off').strip().lower() in ('1', 'on', 'true', 'yes')
 
@@ -198,6 +197,7 @@ def start_all(root, isos):
         missing = [name for name in FIRST_STAGE if not (root / 'tftp' / name).is_file()]
         if missing:
             LOG.warning('TFTP root %s lacks %s: clients cannot boot until they are installed (see the README)', root / 'tftp', ', '.join(missing))
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
         ip = host_ip() if proxy else config.HOST
         write_stub(root, config.HOST, config.PORT)
         conf = RUN_DIR / 'dnsmasq.conf'
@@ -210,6 +210,7 @@ def start_all(root, isos):
         STATUS.setdefault('proxy_dhcp', {'state': 'off', 'detail': 'your DHCP server must send options 66/67 (see Network setup)'})
 
     if _decide('smb', mode('OLLY_PXE_SMB'), SMB_PORT, 'tcp', 'smbd'):
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
         for directory in ('/var/lib/samba/private', '/var/log/samba', '/var/cache/samba', '/run/samba'):
             Path(directory).mkdir(parents=True, exist_ok=True)
         (root / 'windows').mkdir(parents=True, exist_ok=True)
