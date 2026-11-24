@@ -3,27 +3,30 @@
 import io
 import logging
 import lzma
-import os
+import re
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 from urllib.parse import quote
+
+from ollypxe import config
 
 LOG = logging.getLogger('olly-pxe')
 _DRACUT_HOOK_CPIO = None
 _CASPER_HOOK_CPIO = None
 
 
+_SAFE_VOLUME = re.compile(r'[A-Za-z0-9._:+@-]{1,64}')
+
+
 def _get_host_port():
-    mod = sys.modules.get('olly_pxe')
-    host = getattr(mod, 'HOST', None) if mod else None
-    port = getattr(mod, 'PORT', None) if mod else None
-    if host is None:
-        host = os.environ.get('HOST', '192.0.2.53')
-    if port is None:
-        port = int(os.environ.get('PORT', '16001'))
-    return host, port
+    return config.HOST, config.PORT
+
+
+def _live_volume(profile, default):
+    """ISO volume label for root=live:CDLABEL=; labels with spaces or other cmdline-special characters would inject extra kernel arguments."""
+    volume = profile.get('volume') or ''
+    return volume if _SAFE_VOLUME.fullmatch(volume) else default
 
 
 def grub_config(profile):
@@ -48,7 +51,7 @@ def grub_config(profile):
     elif kind == 'dracut-cifs':
         kernel_path = profile.get('kernel_path', '/images/pxeboot/vmlinuz')
         initrd_path = profile.get('initrd_path', '/images/pxeboot/initrd.img')
-        vol = profile.get('volume') or 'LiveOS'
+        vol = _live_volume(profile, 'LiveOS')
         boot_args = profile.get('args', f"root=live:CDLABEL={vol} rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{host}/raw-isos/{filename} enforcing=0 quiet")
         cmdline = f"{boot_args}"
     else:
@@ -78,9 +81,14 @@ def boot_script(profile):
     if profile['kind'] == 'archiso-nbd':
         return '\n'.join([
             '#!ipxe',
+            'iseq ${platform} efi || goto bios-unsupported',
             f'chain {base}/assets/grub.efi || goto failed',
             ':failed',
             'shell',
+            ':bios-unsupported',
+            'echo This entry boots through a UEFI GRUB loopback and cannot run on legacy BIOS.',
+            'prompt Press any key to return to the menu ||',
+            'exit',
             ''
         ])
     if profile['kind'] == 'generic-iso':
@@ -104,7 +112,7 @@ def boot_script(profile):
         args = ' '.join(tok for tok in raw_args.split() if not tok.startswith('vga='))
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz initrd=initrd.magic {args} fetch={base}/live/{slug}/filesystem.squashfs || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] == 'dracut-cifs':
-        vol = profile.get('volume') or 'Bazzite-Live'
+        vol = _live_volume(profile, 'Bazzite-Live')
         args = profile.get('args', f"root=live:CDLABEL={vol} rd.live.image rd.neednet=1 ip=dhcp cifsiso=//{host}/raw-isos/{profile['filename']} enforcing=0 quiet")
         return '\n'.join(['#!ipxe', f'kernel {base}/bootfiles/{slug}/vmlinuz {args} || goto failed', f'initrd {base}/bootfiles/{slug}/initrd || goto failed', f'initrd {base}/assets/dracut-cifs-hook.cpio || goto failed', 'console --reset ||', 'boot || goto failed', ':failed', 'shell', ''])
     if profile['kind'] in ('pbs-native', 'pbs-iscsi', 'pve-native'):
@@ -134,6 +142,59 @@ def boot_script(profile):
             '',
         ])
     return '\n'.join(['#!ipxe', f'kernel {base}/assets/wimboot || goto failed', f'initrd {base}/windows/{slug}/winpeshl.ini winpeshl.ini || goto failed', f'initrd {base}/windows/{slug}/startup.bat startup.bat || goto failed', f'initrd {base}/windows/{slug}/boot/bcd BCD || goto failed', f'initrd {base}/windows/{slug}/boot/boot.sdi boot.sdi || goto failed', f'initrd {base}/windows/{slug}/sources/boot.wim boot.wim || goto failed', 'boot || goto failed', ':failed', 'shell', ''])
+
+
+def winpe_startup_script(slug, host, inject_drivers=False):
+    """startup.bat that WinPE runs to bring up networking, map the install share and launch Setup."""
+    lines = ['@echo off', 'echo [OllyPXE] Initializing Windows PE...', 'wpeinit']
+    if inject_drivers:
+        lines += [
+            'echo [OllyPXE] Loading injected drivers...',
+            r'for /r X:\drivers %%I in (*.inf) do drvload "%%I"',
+            'wpeutil InitializeNetwork',
+            'ipconfig /renew >nul 2>&1',
+        ]
+    lines += [
+        'echo [OllyPXE] Configuring LanmanWorkstation parameters...',
+        'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v AllowInsecureGuestAuth /t REG_DWORD /d 1 /f >nul 2>&1',
+        'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v EnableSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
+        'reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v RequireSecuritySignature /t REG_DWORD /d 0 /f >nul 2>&1',
+        'net stop lanmanworkstation /y >nul 2>&1',
+        'net start lanmanworkstation >nul 2>&1',
+        'wpeutil WaitForNetwork',
+        'echo [OllyPXE] Waiting for network carrier and IP configuration...',
+        'set IP_WAIT=0',
+        ':wait_ip',
+        'ipconfig | find "IPv4" >nul 2>&1',
+        'if not errorlevel 1 goto ip_ready',
+        'set /a IP_WAIT+=1',
+        'if %IP_WAIT% gtr 30 (echo [OllyPXE] Warning: No IPv4 address detected yet, attempting share map anyway... & goto ip_ready)',
+        'ping 127.0.0.1 -n 2 >nul 2>&1',
+        'goto wait_ip',
+        ':ip_ready',
+        'ipconfig',
+        'echo [OllyPXE] Connecting to install share on \\\\' + host + '\\isos...',
+        'set RETRY=0',
+        ':map_share',
+        f'net use Z: \\\\{host}\\isos /user:guest "" >nul 2>&1',
+        'if not errorlevel 1 goto share_mapped',
+        f'net use Z: \\\\{host}\\isos >nul 2>&1',
+        'if not errorlevel 1 goto share_mapped',
+        'set /a RETRY+=1',
+        'if %RETRY% gtr 30 goto map_failed',
+        'echo [OllyPXE] Waiting for install share (attempt %RETRY%/30)...',
+        'ping 127.0.0.1 -n 3 >nul 2>&1',
+        'goto map_share',
+        ':map_failed',
+        'echo [OllyPXE] Failed to map install share. Diagnostic net use output:',
+        f'net use Z: \\\\{host}\\isos /user:guest ""',
+        'if errorlevel 1 echo [OllyPXE] Error: Failed to map install share & pause & exit /b 1',
+        ':share_mapped',
+        'echo [OllyPXE] Share mapped successfully as Z:. Starting setup...',
+        f'Z:\\{slug}\\setup.exe',
+        'if errorlevel 1 echo [OllyPXE] Windows Setup exited with error & pause',
+    ]
+    return '\r\n'.join(lines) + '\r\n'
 
 
 def make_cpio(entries):

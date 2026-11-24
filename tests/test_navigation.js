@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const html = require('node:fs').readFileSync(0, 'utf8');
-const script = html.split('<script>')[1].split('</script>')[0];
+const script = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'ollypxe', 'web', 'static', 'app.js'), 'utf8');
+assert.match(html, /<script src=\/ui\/app\.js><\/script>/);
+assert(!/\son(click|submit|input|change)=/.test(html), 'inline event handlers are blocked by the CSP');
 assert.match(html, /<table class="boot-method"><caption>Boot method and detection evidence<\/caption>/);
 assert.match(html, /<th scope="row">Boot validation<\/th>/);
 assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
@@ -9,6 +11,10 @@ assert.equal((html.match(/<th scope="row">Evidence<\/th>/g) || []).length, 1);
 assert.match(html, /detection cue/);
 assert.match(html, /<details class=evidence><summary>Raw evidence<\/summary><pre>&lt;script&gt;bad&lt;\/script&gt;<\/pre><\/details>/);
 assert(!html.includes('Imported ISOs'));
+const decode = v => v.replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
+const argLists = [...html.matchAll(/data-args=(?:'([^']*)'|"([^"]*)")/g)].map(m => decode(m[1] ?? m[2]));
+assert(argLists.length > 0);
+for (const raw of argLists) assert(Array.isArray(JSON.parse(raw)), 'data-args must be a JSON array: ' + raw);
 const sharedStore = new Map();
 const sessionStorage = {
     getItem(k) { return sharedStore.has(k) ? sharedStore.get(k) : null; },
@@ -31,7 +37,7 @@ function setup(hash) {
     const entries = [hash]; let index = 0;
     const location = {get hash() {return entries[index];}, set hash(v) {entries.splice(++index); entries[index] = '#' + v.replace(/^#/, '');}, reload() {reloads++;}};
     const history = {replaceState(a, b, v) {entries[index] = v;}, back() {if(index) index--; listeners.hashchange();}, forward() {if(index < entries.length - 1) index++; listeners.hashchange();}};
-    const context = vm.createContext({document: {getElementById: id => elements[id], querySelectorAll: s => s === '.page' ? pages : s === 'nav button' ? buttons : s === '.activityLog' ? logs : []}, location, history,
+    const context = vm.createContext({document: {addEventListener: (n, f) => listeners['document:' + n] = f, getElementById: id => elements[id], querySelectorAll: s => s === '.page' ? pages : s === 'nav button' ? buttons : s === '.activityLog' ? logs : []}, location, history,
         window: {addEventListener: (n, f) => listeners[n] = f, sessionStorage}, AbortSignal, confirm: () => true, prompt: () => null,
         sessionStorage,
         status: '', upload: elements.upload,
@@ -40,7 +46,7 @@ function setup(hash) {
         XMLHttpRequest: function() {context.xhr = this; this.upload = {}; this.open = () => {}; this.send = () => {};}});
     context.librarySize = elements.librarySize;
     vm.runInContext(script, context);
-    return {context, elements, pages, buttons, history, location, timers, sessionStorage, response(v) {response = v;}, get reloads() {return reloads;}};
+    return {context, listeners, elements, pages, buttons, history, location, timers, sessionStorage, response(v) {response = v;}, get reloads() {return reloads;}};
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
@@ -50,6 +56,11 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
         assert.equal(app.buttons.find(b => b.classList.active).dataset.page, page);
         assert.equal(app.buttons.find(b => b.classList.active).attrs['aria-current'], 'page');
     }
+    const delegated = setup('#status'); await flush();
+    const clicked = {dataset: {click: 'showPage', args: '["upload"]'}};
+    delegated.listeners['document:click']({target: {closest: () => clicked}});
+    assert(delegated.elements.upload.classList.active);
+    delegated.listeners['document:click']({target: {closest: () => ({dataset: {click: 'constructor'}})}});
     for (const hash of ['', '#missing', '#__proto__', '#%broken']) {
         const app = setup(hash); await flush(); assert.equal(app.location.hash, '#status'); assert(app.elements.status.classList.active);
     }
@@ -69,14 +80,14 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     assert(html.includes('id=currentPassword'));
     assert(html.includes('id=ownNewPassword'));
     assert(html.includes("data-page=account"));
-    assert(html.includes("/api/account/password"));
+    assert(script.includes("/api/account/password"));
     assert(html.includes('id=newRole'));
     assert(html.includes('Read-only user'));
     assert(html.includes('id=playButton'));
     assert(html.includes('id=librarySize'));
     assert(html.includes('id=catalogFilter'));
-    assert(html.includes('function filterCatalog'));
-    assert.match(html, /librarySize\.textContent=.*GiB/);
+    assert(script.includes('function filterCatalog'));
+    assert.match(script, /librarySize\.textContent=.*GiB/);
     assert.equal(app.elements.librarySize.textContent, '3.00 GiB');
     app.response({ok: true, json: async () => ({tasks: {}, server: {service: 'active', isos: 0, library_size: -1, profiles: 0, uptime: 0}})});
     await app.context.pollStatus(); assert.equal(app.elements.librarySize.textContent, '–');

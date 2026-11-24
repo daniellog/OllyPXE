@@ -14,10 +14,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import olly_pxe as pxe
+from tests import pxe_compat as pxe
 
 
 class BootTests(unittest.TestCase):
+    def setUp(self):
+        pxe.RATE_BUCKETS.clear()
+
     def test_pbs_native_and_legacy_profiles(self):
         for kind in ('pbs-native', 'pbs-iscsi', 'pve-native'):
             script = pxe.boot_script({'kind': kind, 'slug': 'pbs', 'filename': 'pbs.iso'})
@@ -183,10 +186,11 @@ class BootTests(unittest.TestCase):
                 finally:
                     server.shutdown(); thread.join(); server.server_close()
         self.assertNotIn('Imported ISOs', page)
-        self.assertIn("deployIso(&quot;x.iso&quot;)\" disabled>Deploy", page)
-        self.assertIn("run('undeploy',&quot;x.iso&quot;)\" >Undeploy", page)
-        self.assertIn("deployIso(&quot;y.iso&quot;)\" >Deploy", page)
-        self.assertIn("run('undeploy',&quot;y.iso&quot;)\" disabled>Undeploy", page)
+        self.assertIn('data-click=deployIso data-args="[&quot;x.iso&quot;]" disabled>Deploy', page)
+        self.assertIn('data-click=run data-args="[&quot;undeploy&quot;, &quot;x.iso&quot;]" >Undeploy', page)
+        self.assertIn('data-click=deployIso data-args="[&quot;y.iso&quot;]" >Deploy', page)
+        self.assertIn('data-click=run data-args="[&quot;undeploy&quot;, &quot;y.iso&quot;]" disabled>Undeploy', page)
+        self.assertNotRegex(page, r'\son(click|submit|input|change)=')
         self.assertNotIn('Inject Windows drivers (virtio NIC/storage) into boot.wim on deploy', page)
 
     def test_windows_driver_injection_ui_rendered_for_windows_only(self):
@@ -211,22 +215,21 @@ class BootTests(unittest.TestCase):
         self.assertNotIn('class=inject-drivers data-file="debian.iso"', page)
 
     def test_windows_driver_injection_startup_bat(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), thread.join(), server.server_close()))
+
         def fetch(inject):
             profile = {'kind': 'windows', 'slug': 'win', 'filename': 'win.iso', 'title': 'Win', 'enabled': True}
-            if inject: profile['inject_drivers'] = True
-            server = ThreadingHTTPServer(('127.0.0.1', 0), pxe.App)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            if inject:
+                profile['inject_drivers'] = True
             with patch.object(pxe, 'profiles', return_value=[profile]):
-                thread.start()
-                try:
-                    return urlopen(f'http://127.0.0.1:{server.server_port}/windows/win/startup.bat').read().decode()
-                finally:
-                    server.shutdown(); thread.join(); server.server_close()
-        self.assertIn('drvload', fetch(True))
-        self.assertIn('wpeutil InitializeNetwork', fetch(True))
-        self.assertIn('ipconfig /renew', fetch(True))
-        self.assertIn('net stop lanmanworkstation', fetch(True))
-        self.assertIn('EnableSecuritySignature', fetch(True))
+                return urlopen(f'http://127.0.0.1:{server.server_port}/windows/win/startup.bat').read().decode()
+
+        injected = fetch(True)
+        for expected in ('drvload', 'wpeutil InitializeNetwork', 'ipconfig /renew', 'net stop lanmanworkstation', 'EnableSecuritySignature'):
+            self.assertIn(expected, injected)
         self.assertNotIn('drvload', fetch(False))
 
     def test_driver_upload_and_delete(self):
@@ -452,7 +455,7 @@ class BootTests(unittest.TestCase):
                 self.assertIn('<th scope="row">Evidence</th>', cell)
                 self.assertNotIn('<script>bad</script>', cell)
                 page = page.replace('<section', cell + '<section', 1)
-                script = page.split('<script>', 1)[1].split('</script>', 1)[0]
+                script = urlopen(base + '/ui/app.js').read().decode()
                 subprocess.run(['node', '--check'], input=script, text=True, check=True)
                 nav_js = Path(__file__).resolve().parent / 'test_navigation.js'
                 subprocess.run(['node', str(nav_js)], input=page, text=True, check=True)

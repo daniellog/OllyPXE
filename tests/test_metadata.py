@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import olly_pxe as pxe
+from tests import pxe_compat as pxe
 
 FIXTURES = {
     'pbs': {
@@ -229,7 +229,7 @@ class ClonezillaTests(unittest.TestCase):
             root = Path(directory)
             (root/'clonezilla.iso').touch()
             with mock.patch.multiple(pxe, ISOS=root, BOOT=root/'boot', PROFILES=root/'profiles.json', METADATA=root/'metadata.json'), mock.patch.object(pxe, 'inspect_iso', return_value=(self.detect(), self.paths)), mock.patch.object(pxe, 'extract_one') as extract:
-                profile = pxe.import_iso('clonezilla.iso')
+                profile = pxe.deploy_iso('clonezilla.iso')
                 self.assertEqual(profile['kind'], 'clonezilla-live')
                 self.assertEqual([call.args[1] for call in extract.call_args_list], ['live/vmlinuz', 'live/initrd.img', 'live/filesystem.squashfs'])
                 self.assertEqual(profile['args'], self.detect()['boot_args'])
@@ -247,7 +247,7 @@ class GenericIsoTests(unittest.TestCase):
             root = Path(directory)
             (root/'bazzite.iso').touch()
             with mock.patch.multiple(pxe, ISOS=root, BOOT=root/'boot', PROFILES=root/'profiles.json', METADATA=root/'metadata.json'), mock.patch.object(pxe, 'inspect_iso', return_value=(meta, {'images/pxeboot/vmlinuz': 'images/pxeboot/vmlinuz'})), mock.patch.object(pxe, 'extract_one') as extract:
-                profile = pxe.import_iso('bazzite.iso')
+                profile = pxe.deploy_iso('bazzite.iso')
                 self.assertEqual(profile['kind'], 'generic-iso')
                 extract.assert_not_called()
 
@@ -332,10 +332,10 @@ class MetadataLifecycleTests(unittest.TestCase):
         self.assertNotIn('pbs.iso', pxe.metadata())
         self.assertFalse((self.isos / 'pbs.iso').exists())
 
-    def test_unimport_keeps_iso_and_metadata(self):
+    def test_undeploy_keeps_iso_and_metadata(self):
         pxe.scan_iso('pbs.iso')
         pxe.save([{'slug': 'pbs', 'filename': 'pbs.iso', 'kind': 'pbs-native', 'title': 'pbs', 'enabled': True}])
-        pxe.unimport_iso('pbs.iso')
+        pxe.undeploy_iso('pbs.iso')
         self.assertEqual(pxe.profiles(), [])
         self.assertTrue((self.isos / 'pbs.iso').exists())
         self.assertIn('pbs.iso', pxe.metadata())
@@ -616,7 +616,7 @@ class FetchUrlTests(unittest.TestCase):
             server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
             thread = th.Thread(target=server.serve_forever, daemon=True); thread.start()
             try:
-                with mock.patch.object(pxe, 'ISOS', isos), mock.patch.object(pxe, 'iso_names', return_value=[]), mock.patch.object(pxe, '_blocked_address', return_value=False), mock.patch.object(pxe, 'kick_scan') as scan:
+                with mock.patch.object(pxe, 'ISOS', isos), mock.patch.object(pxe, 'iso_names', return_value=[]), mock.patch.object(pxe, '_blocked_address', return_value=False), mock.patch.object(pxe, '_address_blocked', return_value=False), mock.patch.object(pxe, 'kick_scan') as scan:
                     name = pxe.fetch_url(f'http://127.0.0.1:{server.server_port}/ubuntu.iso')
                 self.assertEqual(name, 'ubuntu.iso')
                 self.assertEqual((isos/'ubuntu.iso').read_bytes(), b'ISO-DATA')
@@ -694,7 +694,7 @@ class CatalogTests(unittest.TestCase):
             self.assertTrue(any('Clonezilla' in n for n in names))
 
     def test_catalog_save_and_load(self):
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(pxe, 'ROOT', Path(directory)):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(pxe, 'ROOT', Path(directory)), mock.patch.object(pxe, 'CATALOG_FILE', Path(directory) / 'catalog.json'):
             sample = [{'name': 'Custom Linux', 'desc': 'Test', 'category': 'os', 'url': 'http://example.com/custom.iso', 'filename': 'custom.iso'}]
             pxe.save_catalog(sample)
             loaded = pxe.load_catalog()
@@ -712,7 +712,7 @@ class CatalogTests(unittest.TestCase):
                 return b'href="debian-12.8.0-amd64-netinst.iso"'
             return b''
 
-        with mock.patch('olly_pxe.fetch_catalog_url', side_effect=fake_fetch):
+        with mock.patch('tests.pxe_compat.fetch_catalog_url', side_effect=fake_fetch):
             updated = pxe.scrape_catalog_updates(sample)
             ubuntu = next(i for i in updated if 'ubuntu' in i['filename'])
             self.assertEqual(ubuntu['filename'], 'ubuntu-24.04.1-live-server-amd64.iso')

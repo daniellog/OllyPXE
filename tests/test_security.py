@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import http.client
+import ipaddress
 import json
 import sys
 import tempfile
@@ -16,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import olly_pxe as pxe
+from tests import pxe_compat as pxe
 
 
 class SecurityTests(unittest.TestCase):
@@ -30,6 +31,8 @@ class SecurityTests(unittest.TestCase):
         self.server.shutdown(); self.thread.join(); self.server.server_close()
         pxe.AUTH_FAIL_LOG.clear()
         pxe.LOGIN_ATTEMPTS.clear()
+        pxe.IP_FAILURES.clear()
+        pxe.RATE_BUCKETS.clear()
         pxe.SESSIONS.clear()
 
     def request(self, path, method='GET', headers=None):
@@ -50,7 +53,7 @@ class SecurityTests(unittest.TestCase):
             status, _, body = self.request('/')
             self.assertEqual(status, 200)
             self.assertIn(b'<form method=post action=/login>', body)
-            for method, path in (('POST', '/api/deploy'), ('POST', '/api/undeploy'), ('POST', '/api/import'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/unimport'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('POST', '/api/catalog/refresh'), ('POST', '/api/drivers/fetch'), ('PUT', '/api/isos/x.iso')):
+            for method, path in (('POST', '/api/deploy'), ('POST', '/api/undeploy'), ('POST', '/api/toggle'), ('POST', '/api/delete'), ('POST', '/api/scan'), ('POST', '/api/account/password'), ('POST', '/api/users'), ('POST', '/api/users/admin/password'), ('POST', '/api/users/admin/enabled'), ('POST', '/api/users/admin/delete'), ('POST', '/api/catalog/refresh'), ('POST', '/api/drivers/fetch'), ('PUT', '/api/isos/x.iso')):
                 conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
                 conn.request(method, path)
                 resp = conn.getresponse(); resp.read(); conn.close()
@@ -103,7 +106,7 @@ class SecurityTests(unittest.TestCase):
         ):
             popen.return_value.stdout = None
             with contextlib.suppress(AttributeError, ValueError, OSError):
-                pxe.bounded_run(['7z', 'l', 'x.iso'], 1024)
+                pxe.bounded_run(['7z', 'l', 'x.iso'], 1024, timeout=0.05)
             popen.assert_called_once()
             call = popen.call_args[0][0]
             self.assertIsInstance(call, list)
@@ -240,7 +243,7 @@ class SecurityTests(unittest.TestCase):
             with mock.patch.object(pxe, 'iso_names', return_value=[]):
                 status, _, page = self.request('/', headers={'Authorization': admin})
             self.assertEqual(status, 200); self.assertNotIn(b'.admin{display:none', page)
-            for marker in (b'id=libFilter', b'id=catalogFilter', b'function filterLib', b'function filterCatalog', b'Clients booting now will fail', b'No ISOs yet'):
+            for marker in (b'id=libFilter', b'id=catalogFilter', b'src=/ui/app.js', b'No ISOs yet'):
                 self.assertIn(marker, page)
 
     # --- Settings API ---
@@ -322,7 +325,7 @@ class SecurityTests(unittest.TestCase):
             conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
             conn.request('POST', '/api/catalog/refresh', '{}', {'Content-Type': 'application/json', 'Authorization': user})
             resp = conn.getresponse(); self.assertEqual(resp.status, 403); resp.read(); conn.close()
-            with mock.patch('olly_pxe.refresh_catalog'):
+            with mock.patch('tests.pxe_compat.refresh_catalog'):
                 conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
                 conn.request('POST', '/api/catalog/refresh', '{}', {'Content-Type': 'application/json', 'Authorization': admin})
                 resp = conn.getresponse(); result = resp.read(); conn.close()
@@ -427,6 +430,122 @@ class SecurityTests(unittest.TestCase):
         # Valid length within cap
         handler.headers = {'Content-Length': '256'}
         self.assertEqual(handler.body_length(4096), 256)
+
+    # --- Hardening: auth throttling, sessions, headers, unauthenticated writes ---
+
+    def post(self, path, body, headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
+        conn.request('POST', path, body, headers or {})
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp.status, dict(resp.getheaders()), data
+
+    def temp_auth(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        for patcher in (mock.patch.object(pxe, 'ROOT', Path(directory.name)), mock.patch.object(pxe, 'AUTH_DB', Path(directory.name) / 'users.sqlite3')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def basic(self, username, password):
+        return {'Authorization': 'Basic ' + base64.b64encode(f'{username}:{password}'.encode()).decode()}
+
+    def test_basic_auth_failures_are_throttled_per_ip(self):
+        self.temp_auth()
+        pxe.create_user('throttled', 'correct-password')
+        for attempt in range(pxe.LOGIN_IP_RATE_LIMIT_MAX):
+            status, _, _ = self.request('/api/settings', headers=self.basic(f'guess-{attempt}', 'wrong-password'))
+            self.assertEqual(status, 401)
+        status, _, _ = self.request('/api/settings', headers=self.basic('throttled', 'correct-password'))
+        self.assertEqual(status, 429)
+
+    def test_login_failures_with_rotating_usernames_share_one_ip_budget(self):
+        self.temp_auth()
+        for attempt in range(pxe.LOGIN_IP_RATE_LIMIT_MAX):
+            status, _, _ = self.post('/login', f'username=user{attempt}&password=wrong-password', {'Content-Type': 'application/x-www-form-urlencoded'})
+            self.assertEqual(status, 401)
+        status, _, _ = self.post('/login', 'username=another&password=wrong-password', {'Content-Type': 'application/x-www-form-urlencoded'})
+        self.assertEqual(status, 429)
+
+    def login_cookie(self, username, password):
+        status, headers, _ = self.post('/login', f'username={username}&password={password}', {'Content-Type': 'application/x-www-form-urlencoded'})
+        self.assertEqual(status, 303)
+        return headers['Set-Cookie'].split(';')[0], headers['Set-Cookie']
+
+    def test_live_sessions_follow_account_changes(self):
+        self.temp_auth()
+        pxe.create_user('olly-admin', 'local-admin-password')
+        pxe.create_user('session-user', 'session-password-1')
+        cookie, _ = self.login_cookie('session-user', 'session-password-1')
+        self.assertEqual(self.request('/api/settings', headers={'Cookie': cookie})[0], 200)
+        pxe.set_user_enabled('session-user', False)
+        self.assertEqual(self.request('/api/settings', headers={'Cookie': cookie})[0], 401)
+        pxe.set_user_enabled('session-user', True)
+        self.assertEqual(self.request('/api/settings', headers={'Cookie': cookie})[0], 401)
+
+    def test_admin_password_reset_and_delete_end_sessions(self):
+        self.temp_auth()
+        pxe.create_user('olly-admin', 'local-admin-password')
+        pxe.create_user('victim-user', 'victim-password-1')
+        cookie, _ = self.login_cookie('victim-user', 'victim-password-1')
+        admin = {**self.basic('olly-admin', 'local-admin-password'), 'Content-Type': 'application/json'}
+        status, _, _ = self.post('/api/users/victim-user/password', json.dumps({'password': 'a-new-password-1'}), admin)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request('/api/settings', headers={'Cookie': cookie})[0], 401)
+
+    def test_forwarded_proto_only_trusted_from_configured_proxies(self):
+        self.temp_auth()
+        pxe.create_user('proxy-user', 'proxy-password-1')
+        forwarded = {'Content-Type': 'application/x-www-form-urlencoded', 'X-Forwarded-Proto': 'https'}
+        with mock.patch.object(pxe, 'TRUSTED_PROXIES', set()):
+            _, headers, _ = self.post('/login', 'username=proxy-user&password=proxy-password-1', forwarded)
+            self.assertNotIn('Secure', headers['Set-Cookie'])
+        with mock.patch.object(pxe, 'TRUSTED_PROXIES', {'127.0.0.1'}):
+            _, headers, _ = self.post('/login', 'username=proxy-user&password=proxy-password-1', forwarded)
+            self.assertIn('Secure', headers['Set-Cookie'])
+
+    def test_csp_forbids_inline_script_and_script_is_served_externally(self):
+        status, headers, _ = self.request('/healthz')
+        csp = dict(headers)['Content-Security-Policy']
+        self.assertIn("script-src 'self';", csp)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", csp)
+        status, headers, body = self.request('/ui/app.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'function filterLib', body)
+
+    def test_unauthenticated_kernel_log_writes_are_capped_and_rate_limited(self):
+        self.temp_auth()
+        pxe.create_user('log-admin', 'log-admin-password')
+        with mock.patch.object(pxe, 'KERNEL_LOG_LIMIT', (2, 60)):
+            for _ in range(4):
+                self.assertEqual(self.post('/api/boots/log', 'x' * 10000)[0], 200)
+        logs = pxe.list_kernel_logs()
+        self.assertEqual(len(logs), 2)
+        self.assertEqual(len(logs[0]['message']), pxe.KERNEL_LOG_MAX_CHARS)
+        status, _, _ = self.request('/api/boots/logs?limit=abc', headers=self.basic('log-admin', 'log-admin-password'))
+        self.assertEqual(status, 400)
+        status, _, body = self.request('/api/boots/logs?limit=999999', headers=self.basic('log-admin', 'log-admin-password'))
+        self.assertEqual(status, 200)
+
+    def test_connection_time_guard_blocks_rebinding_to_private_or_loopback(self):
+        with mock.patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('127.0.0.1', 80))]), self.assertRaises(OSError):
+            pxe._guarded_create_connection(('rebind.example', 80), 1)
+        with mock.patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('192.0.2.1', 80))]), \
+             mock.patch.object(pxe, 'ALLOW_PRIVATE_FETCH', False), self.assertRaises(OSError):
+            pxe._guarded_create_connection(('lan.example', 80), 1)
+        self.assertTrue(pxe._address_blocked(ipaddress.ip_address('::ffff:127.0.0.1')))
+
+    def test_session_cleanup_drops_expired_entries(self):
+        pxe.create_session({'username': 'someone', 'role': 'user', 'bootstrap': False})
+        for item in pxe.SESSIONS.values():
+            item['expires'] = 0
+        pxe.create_session({'username': 'other', 'role': 'user', 'bootstrap': False})
+        self.assertEqual([s['user']['username'] for s in pxe.SESSIONS.values()], ['other'])
+
+    def test_entrypoint_module_imports_and_exposes_main(self):
+        import olly_pxe
+        self.assertTrue(callable(olly_pxe.main))
 
 
 if __name__ == '__main__':

@@ -29,6 +29,100 @@ AUTH_FAIL_DEBOUNCE_SEC = 60
 LOGIN_ATTEMPTS = {}
 LOGIN_RATE_LIMIT_WINDOW = 300
 LOGIN_RATE_LIMIT_MAX = 5
+# Failures from one client IP across all usernames and both auth paths (form login and HTTP Basic).
+LOGIN_IP_RATE_LIMIT_MAX = 15
+IP_FAILURES = {}
+
+BOOT_EVENT_LIMIT = (120, 60)
+KERNEL_LOG_LIMIT = (3000, 60)
+KERNEL_LOG_MAX_CHARS = 4096
+RATE_BUCKETS = {}
+
+_DUMMY_SALT = b'\x00' * 16
+_SCHEMA_READY = set()
+
+
+def rate_allow(bucket, key, limit, window):
+    """Sliding-window limiter for unauthenticated write paths; returns False when the key is over `limit` per `window` seconds."""
+    now = time.monotonic()
+    with LOCK:
+        hits = RATE_BUCKETS.setdefault(bucket, {})
+        recent = [t for t in hits.get(key, ()) if t > now - window]
+        if len(recent) >= limit:
+            hits[key] = recent
+            return False
+        recent.append(now)
+        hits[key] = recent
+        if len(hits) > 2048:
+            for stale in [k for k, v in hits.items() if not v or v[-1] <= now - window]:
+                hits.pop(stale, None)
+        return True
+
+
+def auth_locked(ip, username=None):
+    cutoff = time.time() - LOGIN_RATE_LIMIT_WINDOW
+    with LOCK:
+        for key in [k for k, v in LOGIN_ATTEMPTS.items() if v['time'] < cutoff]:
+            LOGIN_ATTEMPTS.pop(key, None)
+        recent = [t for t in IP_FAILURES.get(ip, ()) if t >= cutoff]
+        if recent:
+            IP_FAILURES[ip] = recent
+        else:
+            IP_FAILURES.pop(ip, None)
+        if len(recent) >= LOGIN_IP_RATE_LIMIT_MAX:
+            return True
+        attempt = LOGIN_ATTEMPTS.get((ip, username)) if username is not None else None
+        return bool(attempt and attempt['count'] >= LOGIN_RATE_LIMIT_MAX)
+
+
+def record_auth_failure(ip, username=None):
+    now = time.time()
+    with LOCK:
+        IP_FAILURES.setdefault(ip, []).append(now)
+        if len(IP_FAILURES) > 4096:
+            cutoff = now - LOGIN_RATE_LIMIT_WINDOW
+            for key in [k for k, v in IP_FAILURES.items() if not v or v[-1] < cutoff]:
+                IP_FAILURES.pop(key, None)
+        if username is not None:
+            attempt = LOGIN_ATTEMPTS.get((ip, username))
+            if attempt and attempt['time'] >= now - LOGIN_RATE_LIMIT_WINDOW:
+                attempt['count'] += 1
+                attempt['time'] = now
+            else:
+                LOGIN_ATTEMPTS[(ip, username)] = {'count': 1, 'time': now}
+
+
+def clear_auth_failures(ip, username):
+    with LOCK:
+        LOGIN_ATTEMPTS.pop((ip, username), None)
+
+
+def create_session(user):
+    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    now = time.time()
+    with LOCK:
+        for key in [k for k, v in SESSIONS.items() if v['expires'] <= now]:
+            SESSIONS.pop(key, None)
+        SESSIONS[token] = {'user': user, 'csrf': csrf, 'expires': now + SESSION_TTL}
+    return token
+
+
+def invalidate_sessions(username, keep=None):
+    with LOCK:
+        for token in [t for t, s in SESSIONS.items() if s['user']['username'] == username and t != keep]:
+            SESSIONS.pop(token, None)
+
+
+def current_user(username):
+    """Re-read a signed-in user's role and enabled state so account changes apply to live sessions."""
+    with auth_db() as connection:
+        row = connection.execute('SELECT role FROM users WHERE username=? AND enabled=1', (username,)).fetchone()
+        bootstrap = enabled_admin_count(connection) == 0
+    if row:
+        return {'username': username, 'role': row[0], 'bootstrap': False}
+    if bootstrap and PASSWORD and username == USER:
+        return {'username': username, 'role': 'admin', 'bootstrap': True}
+    return None
 
 
 def record_boot(client_ip, label, stage='menu', details=''):
@@ -37,18 +131,23 @@ def record_boot(client_ip, label, stage='menu', details=''):
     with LOCK:
         RECENT_BOOTS.insert(0, {'ip': client_ip, 'label': label, 'stage': stage, 'details': details, 'time': now})
         del RECENT_BOOTS[20:]
+    if not rate_allow('boot-event', client_ip, *BOOT_EVENT_LIMIT):
+        return
     try:
         with auth_db() as connection:
+            connection.execute('BEGIN IMMEDIATE')
             connection.execute(
                 'INSERT INTO boot_events (timestamp, client_ip, stage, label, details) VALUES (?, ?, ?, ?, ?)',
                 (int(now), client_ip, stage, label, details)
             )
-            connection.execute('DELETE FROM boot_events WHERE id NOT IN (SELECT id FROM boot_events ORDER BY id DESC LIMIT 500)')
+            connection.execute('DELETE FROM boot_events WHERE id <= (SELECT MAX(id) FROM boot_events) - 500')
+            connection.execute('COMMIT')
     except (sqlite3.Error, OSError) as exc:
         LOG.warning('Failed to persist boot event: %s', exc)
 
 
 def list_boot_events(limit=100):
+    limit = max(1, min(int(limit), 1000))
     try:
         with auth_db() as connection:
             rows = connection.execute(
@@ -62,19 +161,26 @@ def list_boot_events(limit=100):
 
 
 def record_kernel_log(client_ip, message):
-    now = time.time()
+    message = message.strip()[:KERNEL_LOG_MAX_CHARS]
+    if not message or not rate_allow('kernel-log', client_ip, *KERNEL_LOG_LIMIT):
+        return False
     try:
         with auth_db() as connection:
+            connection.execute('BEGIN IMMEDIATE')
             connection.execute(
                 'INSERT INTO kernel_logs (timestamp, client_ip, message) VALUES (?, ?, ?)',
-                (int(now), client_ip, message.strip())
+                (int(time.time()), client_ip, message)
             )
-            connection.execute('DELETE FROM kernel_logs WHERE id NOT IN (SELECT id FROM kernel_logs ORDER BY id DESC LIMIT 5000)')
+            connection.execute('DELETE FROM kernel_logs WHERE id <= (SELECT MAX(id) FROM kernel_logs) - 5000')
+            connection.execute('COMMIT')
     except (sqlite3.Error, OSError) as exc:
         LOG.warning('Failed to persist kernel log: %s', exc)
+        return False
+    return True
 
 
 def list_kernel_logs(client_ip=None, limit=500):
+    limit = max(1, min(int(limit), 5000))
     try:
         with auth_db() as connection:
             if client_ip:
@@ -93,32 +199,41 @@ def list_kernel_logs(client_ip=None, limit=500):
         return []
 
 
+def _init_schema(connection):
+    connection.execute('PRAGMA journal_mode=WAL')
+    connection.execute(
+        'CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, salt BLOB NOT NULL, password_hash BLOB NOT NULL, '
+        'role TEXT NOT NULL DEFAULT \'admin\' CHECK(role IN (\'admin\',\'user\')), '
+        'enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)'
+    )
+    connection.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY)')
+    connection.execute(
+        'CREATE TABLE IF NOT EXISTS boot_events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, '
+        'client_ip TEXT NOT NULL, stage TEXT NOT NULL, label TEXT NOT NULL, details TEXT NOT NULL DEFAULT \'\')'
+    )
+    connection.execute('CREATE INDEX IF NOT EXISTS idx_boot_events_ts ON boot_events(timestamp DESC)')
+    connection.execute(
+        'CREATE TABLE IF NOT EXISTS kernel_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, '
+        'client_ip TEXT NOT NULL, message TEXT NOT NULL)'
+    )
+    connection.execute('CREATE INDEX IF NOT EXISTS idx_kernel_logs_ip ON kernel_logs(client_ip, timestamp DESC)')
+    columns = {row[1] for row in connection.execute('PRAGMA table_info(users)')}
+    if 'role' not in columns:
+        connection.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','user'))")
+
+
 @contextmanager
 def auth_db():
-    ROOT.mkdir(parents=True, exist_ok=True)
+    AUTH_DB.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(AUTH_DB, timeout=5, isolation_level=None)
     try:
         connection.execute('PRAGMA busy_timeout=5000')
-        connection.execute('PRAGMA journal_mode=WAL')
-        connection.execute(
-            'CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, salt BLOB NOT NULL, password_hash BLOB NOT NULL, '
-            'role TEXT NOT NULL DEFAULT \'admin\' CHECK(role IN (\'admin\',\'user\')), '
-            'enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)'
-        )
-        connection.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY)')
-        connection.execute(
-            'CREATE TABLE IF NOT EXISTS boot_events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, '
-            'client_ip TEXT NOT NULL, stage TEXT NOT NULL, label TEXT NOT NULL, details TEXT NOT NULL DEFAULT \'\')'
-        )
-        connection.execute('CREATE INDEX IF NOT EXISTS idx_boot_events_ts ON boot_events(timestamp DESC)')
-        connection.execute(
-            'CREATE TABLE IF NOT EXISTS kernel_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, '
-            'client_ip TEXT NOT NULL, message TEXT NOT NULL)'
-        )
-        connection.execute('CREATE INDEX IF NOT EXISTS idx_kernel_logs_ip ON kernel_logs(client_ip, timestamp DESC)')
-        columns = {row[1] for row in connection.execute('PRAGMA table_info(users)')}
-        if 'role' not in columns:
-            connection.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin','user'))")
+        with LOCK:
+            ready = str(AUTH_DB) in _SCHEMA_READY and AUTH_DB.exists()
+            if not ready:
+                _init_schema(connection)
+                os.chmod(AUTH_DB, 0o600)
+                _SCHEMA_READY.add(str(AUTH_DB))
         if PASSWORD and connection.execute("SELECT 1 FROM users WHERE enabled=1 AND role='admin' LIMIT 1").fetchone() and not connection.execute("SELECT 1 FROM settings WHERE key='bootstrap-promoted'").fetchone():
             if not connection.execute('SELECT 1 FROM users WHERE username=?', (USER,)).fetchone():
                 salt = os.urandom(16)
@@ -128,7 +243,6 @@ def auth_db():
                     (USER, salt, password_hash(PASSWORD, salt), 'admin', 1, now, now)
                 )
             connection.execute("INSERT INTO settings(key) VALUES('bootstrap-promoted')")
-        os.chmod(AUTH_DB, 0o600)
         yield connection
     finally:
         connection.close()
@@ -249,8 +363,14 @@ def authenticate(header):
     with auth_db() as connection:
         row = connection.execute('SELECT salt, password_hash, role FROM users WHERE username=? AND enabled=1', (username,)).fetchone()
         bootstrap = enabled_admin_count(connection) == 0
-    if row and hmac.compare_digest(password_hash(password, row[0]), row[1]):
+    if row:
+        salt, expected = row[0], row[1]
+    else:
+        salt, expected = _DUMMY_SALT, b'\x00' * 32
+    # Hash even for unknown users so response time doesn't reveal which usernames exist.
+    matches = hmac.compare_digest(password_hash(password, salt), expected)
+    if row and matches:
         return {'username': username, 'role': row[2], 'bootstrap': False}
-    if bootstrap and PASSWORD and hmac.compare_digest(username, USER) and hmac.compare_digest(password, PASSWORD):
+    if bootstrap and PASSWORD and hmac.compare_digest(username.encode(), USER.encode()) and hmac.compare_digest(password.encode(), PASSWORD.encode()):
         return {'username': username, 'role': 'admin', 'bootstrap': True}
     return None

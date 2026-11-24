@@ -37,7 +37,7 @@ def render_index(rows_html: str, catalog_rows_html: str, driver_catalog_rows_htm
     global _INDEX_TEMPLATE
     if _INDEX_TEMPLATE is None:
         tpl = (TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
-        tpl = tpl.replace("{{ STYLE }}", get_style_css()).replace("{{ SCRIPT }}", get_app_js())
+        tpl = tpl.replace("{{ STYLE }}", get_style_css())
         _INDEX_TEMPLATE = tpl
     return (
         _INDEX_TEMPLATE.replace("{{ ROWS }}", rows_html)

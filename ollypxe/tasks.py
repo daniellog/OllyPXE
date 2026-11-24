@@ -1,5 +1,7 @@
 """Background tasks, deployment workers, driver management, and catalog fetching for OllyPXE."""
 import html
+import http.client
+import io
 import ipaddress
 import json
 import logging
@@ -8,7 +10,6 @@ import re
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -20,14 +21,13 @@ from urllib.parse import unquote, urlsplit
 
 from ollypxe.util import safe_member
 from ollypxe.adapters import build_debian_loop_hook
+from ollypxe.db import LOCK
 from ollypxe.detector import detect_iso, inspect_iso
 
 LOG = logging.getLogger('olly-pxe')
 
 ROOT = Path(os.getenv('OLLY_PXE_ROOT', '/var/lib/olly-pxe'))
 ISOS = Path(os.getenv('OLLY_PXE_ISO_DIR', '/mnt/isos'))
-HOST = os.getenv('OLLY_PXE_HOST', '192.0.2.53')
-PORT = int(os.getenv('OLLY_PXE_PORT', '16001'))
 PROFILES = ROOT / 'profiles.json'
 METADATA = ROOT / 'metadata.json'
 BOOT = ROOT / 'bootfiles'
@@ -39,7 +39,6 @@ CATALOG_FILE = ROOT / 'catalog.json'
 DRIVER_CATALOG_FILE = ROOT / 'driver_catalog.json'
 CATALOG_LOCK = threading.Lock()
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$')
-LOCK = threading.RLock()
 TASKS = {}
 
 DEFAULT_SETTINGS = {
@@ -62,7 +61,6 @@ DEFAULT_CATALOG = [
     {'name': 'DBAN (Darik\'s Boot and Nuke)', 'category': 'utility', 'desc': 'Hard drive disk wiping and sanitisation utility.', 'filename': 'dban-2.3.0_i586.iso', 'url': 'https://downloads.sourceforge.net/project/dban/dban/dban-2.3.0/dban-2.3.0_i586.iso'},
     {'name': 'Hiren\'s BootCD PE', 'category': 'utility', 'desc': 'Windows 11 PE rescue and diagnosis disc loaded with diagnostic tools.', 'filename': 'HBCD_PE_x64.iso', 'url': 'https://www.hirensbootcd.org/files/HBCD_PE_x64.iso'}
 ]
-CATALOG = [dict(it) for it in DEFAULT_CATALOG]
 
 DEFAULT_DRIVER_CATALOG = [
     {
@@ -142,11 +140,15 @@ def profiles():
         return []
 
 
+def _write_json(target, items, sort_keys=False):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix('.tmp')
+    temp.write_text(json.dumps(items, indent=2, sort_keys=sort_keys) + '\n', encoding='utf-8')
+    temp.replace(target)
+
+
 def save(items):
-    ROOT.mkdir(parents=True, exist_ok=True)
-    temp = PROFILES.with_suffix('.tmp')
-    temp.write_text(json.dumps(items, indent=2) + '\n')
-    temp.replace(PROFILES)
+    _write_json(PROFILES, items)
 
 
 def metadata():
@@ -157,10 +159,7 @@ def metadata():
 
 
 def save_metadata(items):
-    ROOT.mkdir(parents=True, exist_ok=True)
-    temp = METADATA.with_suffix('.tmp')
-    temp.write_text(json.dumps(items, indent=2, sort_keys=True) + '\n')
-    temp.replace(METADATA)
+    _write_json(METADATA, items, sort_keys=True)
 
 
 def load_settings():
@@ -180,14 +179,10 @@ def load_settings():
 
 
 def save_settings(items):
-    ROOT.mkdir(parents=True, exist_ok=True)
-    temp = SETTINGS.with_suffix('.tmp')
-    temp.write_text(json.dumps(items, indent=2, sort_keys=True) + '\n')
-    temp.replace(SETTINGS)
+    _write_json(SETTINGS, items, sort_keys=True)
 
 
-def load_catalog():
-    target = ROOT / 'catalog.json'
+def _load_catalog_file(target, default):
     try:
         stored = json.loads(target.read_text(encoding='utf-8'))
         if isinstance(stored, list) and stored:
@@ -195,35 +190,23 @@ def load_catalog():
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         if target.exists():
             LOG.warning('Failed to load catalog from %s: %s', target, exc)
-    return [dict(it) for it in DEFAULT_CATALOG]
+    return [dict(it) for it in default]
+
+
+def load_catalog():
+    return _load_catalog_file(CATALOG_FILE, DEFAULT_CATALOG)
 
 
 def save_catalog(items):
-    ROOT.mkdir(parents=True, exist_ok=True)
-    target = ROOT / 'catalog.json'
-    temp = target.with_suffix('.tmp')
-    temp.write_text(json.dumps(items, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    temp.replace(target)
+    _write_json(CATALOG_FILE, items, sort_keys=True)
 
 
 def load_driver_catalog():
-    target = DRIVER_CATALOG_FILE
-    try:
-        stored = json.loads(target.read_text(encoding='utf-8'))
-        if isinstance(stored, list) and stored:
-            return stored
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        if target.exists():
-            LOG.warning('Failed to load driver catalog from %s: %s', target, exc)
-    return [dict(it) for it in DEFAULT_DRIVER_CATALOG]
+    return _load_catalog_file(DRIVER_CATALOG_FILE, DEFAULT_DRIVER_CATALOG)
 
 
 def save_driver_catalog(items):
-    ROOT.mkdir(parents=True, exist_ok=True)
-    target = DRIVER_CATALOG_FILE
-    temp = target.with_suffix('.tmp')
-    temp.write_text(json.dumps(items, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    temp.replace(target)
+    _write_json(DRIVER_CATALOG_FILE, items, sort_keys=True)
 
 
 def driver_catalog_status():
@@ -242,13 +225,9 @@ def driver_catalog_status():
 
 
 def fetch_catalog_url(url, timeout=5):
-    # Delegate to sys.modules['olly_pxe'] if patched there by unit tests
-    mod = sys.modules.get('olly_pxe')
-    if mod and hasattr(mod, 'fetch_catalog_url') and mod.fetch_catalog_url is not fetch_catalog_url:
-        return mod.fetch_catalog_url(url, timeout=timeout)
     opener = urllib.request.build_opener()
     opener.addheaders = [('User-Agent', 'OllyPXE-Catalog/1.0')]
-    with opener.open(url, timeout=timeout) as resp:
+    with opener.open(url, timeout=timeout) as resp:  # noqa: S310  (fixed https catalog URLs)
         return resp.read()
 
 
@@ -370,14 +349,8 @@ def scrape_catalog_updates(catalog):
 
 def refresh_catalog():
     with CATALOG_LOCK:
-        global CATALOG
-        current = load_catalog()
-        updated = scrape_catalog_updates(current)
+        updated = scrape_catalog_updates(load_catalog())
         save_catalog(updated)
-        CATALOG = updated
-        mod = sys.modules.get('olly_pxe')
-        if mod:
-            mod.CATALOG = updated
         return updated
 
 
@@ -421,9 +394,6 @@ def task(filename, state, message, progress=0, debug=False):
         LOG.info('%s: [%s%%] %s', filename, progress, message)
     with LOCK:
         TASKS[filename] = {'state': state, 'message': message, 'progress': progress}
-        mod = sys.modules.get('olly_pxe')
-        if mod and hasattr(mod, 'TASKS'):
-            mod.TASKS[filename] = TASKS[filename]
 
 
 def scan_worker(filename):
@@ -438,9 +408,6 @@ def scan_worker(filename):
 
 
 def extract_one(iso, internal, target):
-    mod = sys.modules.get('olly_pxe')
-    if mod and hasattr(mod, 'extract_one') and mod.extract_one is not extract_one:
-        return mod.extract_one(iso, internal, target)
     if not safe_member(internal):
         raise ValueError('Unsafe ISO member path')
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -468,9 +435,6 @@ def _extract_virtio_component(iso, component, dest):
 
 
 def _extract_cab_component(cab, pattern, dest):
-    mod = sys.modules.get('olly_pxe')
-    if mod and hasattr(mod, '_extract_cab_component') and mod._extract_cab_component is not _extract_cab_component:
-        return mod._extract_cab_component(cab, pattern, dest)
     dest.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp())
     args = list(pattern) if isinstance(pattern, (list, tuple)) else [pattern]
@@ -533,7 +497,7 @@ def auto_extract_driver_pack(target_path):
         dest = DRIVERS / stem
         if not dest.is_dir():
             with p.open('rb') as f:
-                upload_driver_zip(p.name, f.read())
+                upload_driver_zip(p.name, f)
 
 
 def driver_packages():
@@ -572,55 +536,58 @@ def driver_package_names():
 
 
 def upload_driver_zip(name, data):
+    """Unpack a driver archive given as bytes or a seekable binary file."""
     if not name.lower().endswith('.zip') or not NAME.fullmatch(name):
         raise ValueError('Driver package must be a .zip archive')
     stem = name[:-4]
     target = DRIVERS / stem
+    source = io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data
+    extracting = False
     try:
-        with tempfile.SpooledTemporaryFile(max_size=256 * 1024 * 1024) as tmp:
-            tmp.write(data)
-            tmp.seek(0)
-            with zipfile.ZipFile(tmp) as archive:
-                infos = [m for m in archive.infolist() if not m.is_dir()]
-                if not any(m.filename.lower().endswith('.inf') for m in infos):
-                    raise ValueError('Archive must contain at least one .inf driver file')
-                if len(infos) > 5000:
-                    raise ValueError('Driver archive exceeds maximum file count (5000)')
-                total_uncompressed = 0
-                for member in infos:
-                    if (member.external_attr >> 16) & 0o170000 == 0o120000:
-                        raise ValueError('Symlinks not allowed in driver archive')
-                    if member.file_size > 128 * 1024 * 1024:
-                        raise ValueError(f'File {member.filename} exceeds maximum size limit (128 MiB)')
-                    total_uncompressed += member.file_size
-                    if total_uncompressed > 512 * 1024 * 1024:
-                        raise ValueError('Driver archive exceeds total uncompressed size limit (512 MiB)')
-                    rel = member.filename.replace('\\', '/')
-                    if not safe_driver_path(rel):
-                        raise ValueError('Unsafe path in driver archive')
+        source.seek(0)
+        with zipfile.ZipFile(source) as archive:
+            infos = [m for m in archive.infolist() if not m.is_dir()]
+            if not any(m.filename.lower().endswith('.inf') for m in infos):
+                raise ValueError('Archive must contain at least one .inf driver file')
+            if len(infos) > 5000:
+                raise ValueError('Driver archive exceeds maximum file count (5000)')
+            total_uncompressed = 0
+            for member in infos:
+                if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise ValueError('Symlinks not allowed in driver archive')
+                if member.file_size > 128 * 1024 * 1024:
+                    raise ValueError(f'File {member.filename} exceeds maximum size limit (128 MiB)')
+                total_uncompressed += member.file_size
+                if total_uncompressed > 512 * 1024 * 1024:
+                    raise ValueError('Driver archive exceeds total uncompressed size limit (512 MiB)')
+                rel = member.filename.replace('\\', '/')
+                if not safe_driver_path(rel):
+                    raise ValueError('Unsafe path in driver archive')
 
-                if target.exists():
-                    shutil.rmtree(target, ignore_errors=True)
-                target.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            target.mkdir(parents=True, exist_ok=True)
+            extracting = True
 
-                total_extracted = 0
-                for member in infos:
-                    rel = member.filename.replace('\\', '/')
-                    dest = (target / rel).resolve()
-                    if not dest.is_relative_to(target.resolve()):
-                        raise ValueError('Unsafe path in driver archive')
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(member) as src, open(dest, 'wb') as out:
-                        while True:
-                            chunk = src.read(65536)
-                            if not chunk:
-                                break
-                            total_extracted += len(chunk)
-                            if total_extracted > 512 * 1024 * 1024:
-                                raise ValueError('Driver archive exceeds total uncompressed size limit (512 MiB)')
-                            out.write(chunk)
+            total_extracted = 0
+            for member in infos:
+                rel = member.filename.replace('\\', '/')
+                dest = (target / rel).resolve()
+                if not dest.is_relative_to(target.resolve()):
+                    raise ValueError('Unsafe path in driver archive')
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(member) as src, open(dest, 'wb') as out:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        total_extracted += len(chunk)
+                        if total_extracted > 512 * 1024 * 1024:
+                            raise ValueError('Driver archive exceeds total uncompressed size limit (512 MiB)')
+                        out.write(chunk)
     except Exception:
-        if target.exists():
+        # Validation failures must not delete a previously installed package of the same name.
+        if extracting and target.exists():
             shutil.rmtree(target, ignore_errors=True)
         raise
     return stem
@@ -768,9 +735,6 @@ def deploy_iso(filename, inject_drivers=False):
     return profile
 
 
-import_iso = deploy_iso
-
-
 def deploy_worker(filename, inject_drivers=False):
     try:
         event('Deploy started', filename)
@@ -781,9 +745,6 @@ def deploy_worker(filename, inject_drivers=False):
     except Exception as exc:  # noqa: BLE001
         task(filename, 'error', str(exc)[:300])
         event('Deploy failed: ' + str(exc)[:200], filename)
-
-
-import_worker = deploy_worker
 
 
 def remove_iso(filename):
@@ -826,9 +787,6 @@ def undeploy_iso(filename):
     return profile
 
 
-unimport_iso = undeploy_iso
-
-
 def rename_iso(filename, new_name):
     if filename not in iso_names() or not NAME.fullmatch(filename):
         raise ValueError('Unknown ISO')
@@ -850,20 +808,76 @@ def rename_iso(filename, new_name):
     event(f'Renamed to {new_name}', filename)
 
 
+ALLOW_PRIVATE_FETCH = os.getenv('OLLY_PXE_FETCH_ALLOW_PRIVATE', '').lower() in ('1', 'true', 'yes')
+ISO_FETCH_LIMIT = 30 * 1024**3
+DRIVER_FETCH_LIMIT = 10 * 1024**3
+
+
+def _address_blocked(address):
+    """Loopback/link-local/reserved targets are always refused; private LAN ranges unless OLLY_PXE_FETCH_ALLOW_PRIVATE is set."""
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved:
+        return True
+    return not address.is_global and not ALLOW_PRIVATE_FETCH
+
+
 def _blocked_address(host):
-    """Reject loopback/link-local/unspecified targets to limit SSRF blast radius."""
     try:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror:
         return True
     for info in infos:
         try:
-            address = ipaddress.ip_address(info[4][0])
+            address = ipaddress.ip_address(info[4][0].split('%')[0])
         except ValueError:
             continue
-        if address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved:
+        if _address_blocked(address):
             return True
     return False
+
+
+def _guarded_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    """Resolve and connect in one step so the checked address is the one actually used (no DNS rebinding window)."""
+    host, port = address
+    last_error = None
+    for family, socktype, proto, _, sockaddr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        if _address_blocked(ipaddress.ip_address(sockaddr[0].split('%')[0])):
+            raise OSError('Connection to a blocked address refused')
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            sock.close()
+    raise last_error or OSError('No addresses to connect to')
+
+
+class _GuardedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _guarded_create_connection
+
+
+class _GuardedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _guarded_create_connection
+
+
+class _GuardedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_GuardedHTTPConnection, req)
+
+
+class _GuardedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_GuardedHTTPSConnection, req, context=self._context)
 
 
 class _SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -874,7 +888,7 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def validate_fetch_url(url, filename=None):
+def _validated_fetch_name(url, filename, allowed_exts, name_error, extension_error):
     parsed = urlsplit(url)
     if parsed.scheme not in ('http', 'https'):
         raise ValueError('Only http and https URLs are supported')
@@ -883,33 +897,47 @@ def validate_fetch_url(url, filename=None):
     if _blocked_address(parsed.hostname):
         raise ValueError('URL resolves to a blocked address')
     name = filename or unquote(parsed.path.rsplit('/', 1)[-1])
-    if not NAME.fullmatch(name) or not name.lower().endswith('.iso'):
-        raise ValueError('URL path must end in .iso')
+    if not NAME.fullmatch(name):
+        raise ValueError(name_error)
+    if Path(name).suffix.lower() not in allowed_exts:
+        raise ValueError(extension_error)
+    return name
+
+
+def validate_fetch_url(url, filename=None):
+    name = _validated_fetch_name(url, filename, ('.iso',), 'URL path must end in .iso', 'URL path must end in .iso')
     if name in iso_names():
         raise ValueError('ISO already exists')
     return name
 
 
-def fetch_url(url, filename=None):
-    name = validate_fetch_url(url, filename)
-    temp = ISOS / (name + '.uploading')
-    event('Downloading ISO from URL', name)
+def validate_driver_fetch_url(url, filename=None):
+    name = _validated_fetch_name(url, filename, ('.cab', '.zip', '.iso'), 'Invalid filename characters', 'Driver package URL path must end in .cab, .zip, or .iso')
+    if (DRIVERS / name).is_file() or (ISOS / name).is_file():
+        raise ValueError('Driver package already exists')
+    return name
+
+
+def _download(url, name, dest_dir, limit, too_large):
+    """Stream `url` into dest_dir/name via a .uploading temp file, reporting progress; returns bytes written."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    temp = dest_dir / (name + '.uploading')
     task(name, 'working', 'Starting download...', 0)
     total = 0
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'olly-pxe'})
-        opener = urllib.request.build_opener(_SafeRedirect)
+        request = urllib.request.Request(url, headers={'User-Agent': 'olly-pxe'})  # noqa: S310  (scheme validated by validate_*_url)
+        opener = urllib.request.build_opener(_GuardedHTTPHandler, _GuardedHTTPSHandler, _SafeRedirect)
         with opener.open(request, timeout=30) as response, temp.open('wb') as out:
             declared = int(response.headers.get('Content-Length') or 0)
-            if declared > 30 * 1024**3:
-                raise ValueError('ISO too large')
+            if declared > limit:
+                raise ValueError(too_large)
             while True:
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > 30 * 1024**3:
-                    raise ValueError('ISO too large')
+                if total > limit:
+                    raise ValueError(too_large)
                 out.write(chunk)
                 if declared > 0:
                     pct = min(99, int((total / declared) * 100))
@@ -920,9 +948,16 @@ def fetch_url(url, filename=None):
                 task(name, 'working', msg, pct)
         if total == 0:
             raise RuntimeError('Empty download')
-        temp.replace(ISOS / name)
+        temp.replace(dest_dir / name)
     finally:
         temp.unlink(missing_ok=True)
+    return total
+
+
+def fetch_url(url, filename=None):
+    name = validate_fetch_url(url, filename)
+    event('Downloading ISO from URL', name)
+    total = _download(url, name, ISOS, ISO_FETCH_LIMIT, 'ISO too large')
     event(f'Download complete ({total // (1024 * 1024)} MiB)', name)
     if name.lower().startswith('virtio-win'):
         try:
@@ -934,74 +969,16 @@ def fetch_url(url, filename=None):
     return name
 
 
-def fetch_worker(url, name):
-    try:
-        fetch_url(url, name)
-    except Exception as exc:  # noqa: BLE001
-        task(name, 'error', str(exc)[:300])
-        event('URL fetch failed: ' + str(exc)[:200], name)
-
-
-def validate_driver_fetch_url(url, filename=None):
-    parsed = urlsplit(url)
-    if parsed.scheme not in ('http', 'https'):
-        raise ValueError('Only http and https URLs are supported')
-    if not parsed.hostname:
-        raise ValueError('Invalid URL')
-    if _blocked_address(parsed.hostname):
-        raise ValueError('URL resolves to a blocked address')
-    name = filename or unquote(parsed.path.rsplit('/', 1)[-1])
-    if not NAME.fullmatch(name):
-        raise ValueError('Invalid filename characters')
-    ext = Path(name).suffix.lower()
-    if ext not in ('.cab', '.zip', '.iso'):
-        raise ValueError('Driver package URL path must end in .cab, .zip, or .iso')
-    if (DRIVERS / name).is_file() or (ISOS / name).is_file():
-        raise ValueError('Driver package already exists')
-    return name
-
-
 def fetch_driver_url(url, filename=None):
     name = validate_driver_fetch_url(url, filename)
     ext = Path(name).suffix.lower()
     dest_dir = ISOS if ext == '.iso' else DRIVERS
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / name
-    temp = dest_dir / (name + '.uploading')
     event('Downloading driver package from URL', name)
-    task(name, 'working', 'Starting download...', 0)
-    total = 0
-    try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'olly-pxe'})
-        opener = urllib.request.build_opener(_SafeRedirect)
-        with opener.open(request, timeout=30) as response, temp.open('wb') as out:
-            declared = int(response.headers.get('Content-Length') or 0)
-            if declared > 10 * 1024**3:
-                raise ValueError('Driver package too large')
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > 10 * 1024**3:
-                    raise ValueError('Driver package too large')
-                out.write(chunk)
-                if declared > 0:
-                    pct = min(99, int((total / declared) * 100))
-                    msg = f"Downloading: {total // (1024 * 1024)} / {declared // (1024 * 1024)} MiB ({pct}%)"
-                else:
-                    pct = 0
-                    msg = f"Downloading: {total // (1024 * 1024)} MiB"
-                task(name, 'working', msg, pct)
-        if total == 0:
-            raise RuntimeError('Empty download')
-        temp.replace(dest)
-    finally:
-        temp.unlink(missing_ok=True)
+    total = _download(url, name, dest_dir, DRIVER_FETCH_LIMIT, 'Driver package too large')
     event(f'Driver package download complete ({total // (1024 * 1024)} MiB)', name)
     task(name, 'working', 'Extracting drivers...', 100)
     try:
-        auto_extract_driver_pack(dest)
+        auto_extract_driver_pack(dest_dir / name)
         task(name, 'idle', 'Downloaded and extracted')
         event('Driver package downloaded and extracted', name)
     except Exception as exc:  # noqa: BLE001
@@ -1012,12 +989,20 @@ def fetch_driver_url(url, filename=None):
     return name
 
 
-def fetch_driver_worker(url, name):
+def _fetch_worker(fetch, label, url, name):
     try:
-        fetch_driver_url(url, name)
+        fetch(url, name)
     except Exception as exc:  # noqa: BLE001
         task(name, 'error', str(exc)[:300])
-        event('Driver download failed: ' + str(exc)[:200], name)
+        event(f'{label} failed: ' + str(exc)[:200], name)
+
+
+def fetch_worker(url, name):
+    _fetch_worker(fetch_url, 'URL fetch', url, name)
+
+
+def fetch_driver_worker(url, name):
+    _fetch_worker(fetch_driver_url, 'Driver download', url, name)
 
 
 def kick_scan(filename, force=False):
@@ -1026,9 +1011,6 @@ def kick_scan(filename, force=False):
         if not force and cur.get('state') == 'working' and cur.get('message') != 'Download complete, queuing scan...':
             return
         TASKS[filename] = {'state': 'working', 'message': 'Queued scan'}
-        mod = sys.modules.get('olly_pxe')
-        if mod and hasattr(mod, 'TASKS'):
-            mod.TASKS[filename] = TASKS[filename]
     threading.Thread(target=scan_worker, args=(filename,), daemon=True).start()
 
 
