@@ -317,9 +317,10 @@ class LocalQemu:
         if not disk_first:
             command.append('-no-reboot')
         if self.sandbox_enabled():
-            # QEMU starts one forwarder helper per guest connection, so spawn must stay allowed and that helper calls setsid(),
-            # which `elevateprivileges=deny` would kill ("children" denies privilege changes in QEMU itself but not in its helpers).
-            command += ['-sandbox', 'on,obsolete=deny,elevateprivileges=children,resourcecontrol=deny']
+            # QEMU starts one forwarder helper per guest connection, so spawn stays allowed. elevateprivileges must not be set:
+            # the helper's setup calls set*id, and any value other than allow kills it (verified on a real guest). Privilege
+            # elevation is already closed off by running as nobody with no capabilities and no_new_privs.
+            command += ['-sandbox', 'on,obsolete=deny,resourcecontrol=deny']
         if test.firmware == 'uefi':
             firmware = self.ovmf()
             if not firmware:

@@ -426,7 +426,7 @@ class SandboxTests(unittest.TestCase):
         for forbidden in ('-serial', '-monitor', '-parallel', '-soundhw', '-audiodev', '-cdrom', '-fda', '-usb'):
             self.assertNotIn(forbidden, command)
         sandbox = command[command.index('-sandbox') + 1]
-        for rule in ('obsolete=deny', 'elevateprivileges=children', 'resourcecontrol=deny'):
+        for rule in ('obsolete=deny', 'resourcecontrol=deny'):
             self.assertIn(rule, sandbox)
         with mock.patch.dict('os.environ', {'OLLY_PXE_VM_SANDBOX': 'off'}):
             self.assertNotIn('-sandbox', self.command())
