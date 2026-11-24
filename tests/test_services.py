@@ -28,6 +28,7 @@ class ServiceConfigTests(unittest.TestCase):
             self.assertRegex(line.rsplit(',', 1)[1], r'\.(kpxe|efi|ipxe)$', line)
         self.assertIn('dhcp-range=192.0.2.10,proxy', text)
         self.assertIn('pxe-prompt="OllyPXE",0', text)
+        self.assertIn(f'dhcp-leasefile={services.RUN_DIR}/dnsmasq.leases', text, 'the image root filesystem is read-only')
 
     def test_tftp_only_config_never_answers_dhcp(self):
         text = services.render_dnsmasq(Path('/data'), '192.0.2.10', False)
@@ -147,6 +148,12 @@ class DiagnosticsTests(unittest.TestCase):
         report = self.collect(['tftp/undionly.kpxe', 'tftp/ipxe.efi', 'assets/wimboot', 'assets/grub.efi'])
         self.assertTrue(all(report['files'].values()))
         self.assertFalse([p for p in report['problems'] if 'boot files' in p or 'wimboot' in p])
+
+    def test_guessed_container_address_is_flagged_but_a_normal_host_is_not(self):
+        from ollypxe import config
+        for host, configured, suspect in (('192.168.1.20', False, False), ('172.17.0.5', False, True), ('127.0.0.1', False, True), ('172.17.0.5', True, False), ('pxe.example.net', False, False)):
+            with self.subTest(host=host, configured=configured), mock.patch.multiple(config, HOST=host, HOST_CONFIGURED=configured):
+                self.assertEqual(config.host_is_suspect(), suspect)
 
     def test_dhcp_values_match_the_served_files(self):
         values = self.collect()['dhcp']

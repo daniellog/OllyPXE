@@ -62,8 +62,8 @@ def collect():
     tftp_ok, tftp_detail = tftp_read(tftp_host, 'ipxe.efi')
     events = db.list_boot_events(1)
     problems = []
-    if not config.HOST_CONFIGURED:
-        problems.append(f'OLLY_PXE_HOST is not set, so boot scripts point clients at {config.HOST}. Set it to the address of this machine as other computers see it.')
+    if config.host_is_suspect():
+        problems.append(f'The server address was guessed as {config.HOST}, which looks like a container address. Set OLLY_PXE_HOST to the address other computers use to reach this machine.')
     if not (files['undionly.kpxe'] and files['ipxe.efi']):
         problems.append('The first-stage boot files (undionly.kpxe / ipxe.efi) are missing from the TFTP folder, so no computer can start booting.')
     if not tftp_ok:
@@ -77,6 +77,7 @@ def collect():
     return {
         'host': config.HOST,
         'host_configured': config.HOST_CONFIGURED,
+        'host_suspect': config.host_is_suspect(),
         'port': config.PORT,
         'files': files,
         'services': status,

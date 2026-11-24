@@ -1,4 +1,5 @@
 """Process-wide settings shared by the OllyPXE modules."""
+import ipaddress
 import os
 import socket
 
@@ -18,3 +19,14 @@ def _detect_host():
 HOST_CONFIGURED = bool(os.getenv('OLLY_PXE_HOST'))
 HOST = os.getenv('OLLY_PXE_HOST') or _detect_host()
 PORT = int(os.getenv('OLLY_PXE_PORT', '16001'))
+
+
+def host_is_suspect():
+    """True when the advertised address was guessed and looks like a container's rather than the machine's."""
+    if HOST_CONFIGURED:
+        return False
+    try:
+        address = ipaddress.ip_address(HOST)
+    except ValueError:
+        return False
+    return address.is_loopback or address in ipaddress.ip_network('172.16.0.0/12')

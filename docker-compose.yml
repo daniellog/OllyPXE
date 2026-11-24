@@ -15,7 +15,6 @@ services:
     # Host networking puts the container on the real LAN so PXE clients can reach TFTP/proxy-DHCP and so the
     # server advertises the machine's real address without any setting.
     network_mode: host
-    init: true
     cap_drop: [ALL]
     cap_add:
       - NET_ADMIN        # dnsmasq binds per interface

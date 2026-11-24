@@ -61,7 +61,9 @@ if [ -n "$INSTALLER" ] && [ ! -f "$INSTALLER" ]; then die "Installer file not fo
 
 if [ "$DRY" -eq 0 ]; then
     [ "$(id -u)" -eq 0 ] || die "Run this as root on the Proxmox host"
-    command -v pct >/dev/null && command -v pveam >/dev/null || die "pct/pveam not found: this must run on a Proxmox VE host"
+    for tool in pct pveam pvesh; do
+        command -v "$tool" >/dev/null || die "$tool not found: this must run on a Proxmox VE host"
+    done
     [ -n "$CTID" ] || CTID="$(pvesh get /cluster/nextid)"
     if [ -z "$STORAGE" ]; then
         if pvesm status 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx local-lvm; then STORAGE=local-lvm; else STORAGE=local; fi

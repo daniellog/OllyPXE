@@ -108,6 +108,7 @@ def render_dnsmasq(root, host, proxy, interface=''):
             '',
             '# Proxy-DHCP: leave the existing DHCP server alone, only answer PXE clients.',
             f'dhcp-range={host},proxy',
+            f'dhcp-leasefile={RUN_DIR / "dnsmasq.leases"}',
             'log-dhcp',
             'dhcp-match=set:ipxe,175',
             'pxe-prompt="OllyPXE",0',

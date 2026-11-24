@@ -7,7 +7,7 @@ import threading
 from http.server import ThreadingHTTPServer
 
 from ollypxe import services
-from ollypxe.config import HOST, HOST_CONFIGURED, PORT
+from ollypxe.config import HOST, PORT, host_is_suspect
 from ollypxe.db import PASSWORD, setup_needed, setup_token
 from ollypxe.detector import SCAN_VERSION
 from ollypxe.server import App, start_netconsole
@@ -17,9 +17,9 @@ from ollypxe.tasks import ISOS, ROOT, iso_names, kick_scan, metadata, refresh_ca
 def main():
     level = os.getenv('OLLY_PXE_LOG_LEVEL', 'INFO').upper()
     logging.basicConfig(level=getattr(logging, level, logging.INFO), format='%(levelname)s %(message)s')
-    if not HOST_CONFIGURED:
-        logging.getLogger('olly-pxe').warning('OLLY_PXE_HOST is not set; generated boot scripts will point clients at %s', HOST)
     log = logging.getLogger('olly-pxe')
+    if host_is_suspect():
+        log.warning('OLLY_PXE_HOST is not set and %s looks like a container address; set it to the address clients use to reach this machine', HOST)
     if PASSWORD == 'change-me-on-the-host':  # noqa: S105
         log.warning('OLLY_PXE_PASSWORD is still the example value; set a real bootstrap password or remove it to use first-run setup')
     ROOT.mkdir(parents=True, exist_ok=True)

@@ -82,5 +82,35 @@ jobs:
           dockerfile: Dockerfile
       - name: Build image
         run: docker build -t olly-pxe:ci .
-      - name: Validate compose file
-        run: cp .env.example .env && docker compose config -q
+      - name: Validate compose files
+        run: |
+          docker compose config -q
+          cp .env.example .env && docker compose -f docker-compose.split.yml config -q
+      - name: Smoke test the all-in-one container
+        run: |
+          docker run -d --name olly --network host --cap-add NET_ADMIN olly-pxe:ci
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:16001/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:16001/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:16001/)" = 303
+          docker exec olly ls /var/lib/olly-pxe/tftp /var/lib/olly-pxe/assets
+          docker exec olly python3 -c "from ollypxe import diagnostics; ok, d = diagnostics.tftp_read('127.0.0.1', 'ipxe.efi'); print(d); raise SystemExit(0 if ok else 1)"
+          docker logs olly
+          docker rm -f olly
+
+  installer-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck the installers
+        run: shellcheck packaging/linux/install.sh packaging/proxmox/create-lxc.sh ipxe/build-ipxe.sh
+      - name: Proxmox script dry run
+        run: bash packaging/proxmox/create-lxc.sh --dry-run
+      - name: Install natively in a Debian container
+        run: |
+          docker run -d --name lx --cap-add NET_ADMIN -v "$PWD:/src:ro" debian:12 sleep 600
+          docker exec lx bash -c 'apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null && mkdir -p /bf/tftp /bf/assets && touch /bf/tftp/undionly.kpxe /bf/tftp/ipxe.efi /bf/assets/wimboot'
+          docker exec -e OLLY_PXE_SRC=/src -e OLLY_PXE_BOOT_FILES=/bf lx bash /src/packaging/linux/install.sh
+          docker exec -d lx sh -c 'python3 /opt/olly-pxe/olly_pxe.py > /tmp/app.log 2>&1'
+          for _ in $(seq 1 30); do docker exec lx curl -fsS http://127.0.0.1:16001/healthz && break; sleep 1; done
+          docker exec lx curl -fsS http://127.0.0.1:16001/healthz
+          docker exec lx bash /src/packaging/linux/install.sh --uninstall
