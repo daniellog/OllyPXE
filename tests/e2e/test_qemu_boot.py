@@ -110,7 +110,12 @@ class Monitor:
                 time.sleep(0.4)
             self.sock.recv(65536)
         except OSError:
-            self.sock = None  # monitor socket not ready yet or QEMU exited; try again next round
+            self.close()  # monitor socket not ready yet or QEMU exited; try again next round
+
+    def close(self):
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
 
 
 def profile(slug, kind, args):
@@ -204,18 +209,22 @@ class QemuBootTests(unittest.TestCase):
         serial, monitor = run_dir / 'serial.log', run_dir / 'monitor.sock'
         serial.touch()
         log_offset = (self.work / 'server.log').stat().st_size
-        vm = subprocess.Popen(self.qemu_command(firmware, tftp_dir, serial, monitor), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        try:
-            keys, deadline = Monitor(monitor), time.time() + self.timeout
-            while time.time() < deadline and KERNEL_STARTED not in serial.read_text(errors='replace'):
-                if vm.poll() is not None:
-                    self.fail(f'QEMU exited early: {vm.stdout.read().decode(errors="replace")[-2000:]}')
-                keys.send_keys('1', 'o', 'ret')  # 1080p mode, Operating Systems, boot the first entry
-                time.sleep(3)
-            log = serial.read_text(errors='replace')
-        finally:
-            vm.kill()
-            vm.wait()
+        qemu_log = run_dir / 'qemu.log'
+        keys = Monitor(monitor)
+        with qemu_log.open('wb') as qemu_output:
+            vm = subprocess.Popen(self.qemu_command(firmware, tftp_dir, serial, monitor), stdout=qemu_output, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.time() + self.timeout
+                while time.time() < deadline and KERNEL_STARTED not in serial.read_text(errors='replace'):
+                    if vm.poll() is not None:
+                        self.fail(f'QEMU exited early: {qemu_log.read_text(errors="replace")[-2000:]}')
+                    keys.send_keys('1', 'o', 'ret')  # 1080p mode, Operating Systems, boot the first entry
+                    time.sleep(3)
+                log = serial.read_text(errors='replace')
+            finally:
+                keys.close()
+                vm.kill()
+                vm.wait()
         requests = (self.work / 'server.log').read_text()[log_offset:]
         self.assertIn(KERNEL_STARTED, log, f'{firmware}: the kernel never started within {self.timeout}s.\n--- serial ---\n{log[-3000:]}\n--- server ---\n{requests[-3000:]}')
         return log, requests
