@@ -192,6 +192,7 @@ olly-pxe/
 ├── .env.example             # Settings template for the split layout (the default compose needs no .env)
 ├── pyproject.toml           # Ruff configuration
 ├── README.md
+├── TODO.md                  # Open work
 ├── AGENTS.md                # Instructions for automation agents (tests/AGENTS.md covers tests)
 ├── LICENSE                  # Apache License 2.0
 ├── NOTICE                   # Attribution notices, including the dedication to Olly
