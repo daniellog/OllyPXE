@@ -106,7 +106,7 @@ def probe(arch, ipxe, timeout):
     target = offer['server_id'] or offer['from']
     vendor = None
     if offer['menu_types']:
-        vendor = bytes([71, 4]) + struct.pack('!HH', offer['menu_types'][0], 0)
+        vendor = bytes([71, 4]) + struct.pack('!HH', offer['menu_types'][0], 0) + b'\xff'
         result['selected_type'] = offer['menu_types'][0]
     sock.sendto(build(3, xid, mac, arch, ipxe, server_ip=target, vendor=vendor), (target, 4011))
     result['ack'] = receive(sock, xid, time.time() + timeout)
