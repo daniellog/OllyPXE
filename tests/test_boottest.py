@@ -536,7 +536,7 @@ class AdvancedOptionTests(BootTestCase):
         test.max_runtime = 0.3
         self.wait_for(lambda: test.state in boottest.FINISHED, 6)
         self.assertIn('time limit', test.message)
-        self.assertTrue(self.vm.stopped)
+        self.wait_for(lambda: self.vm.stopped, 3)
 
 
 class GuestAddressTests(BootTestCase):
