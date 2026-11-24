@@ -10,6 +10,7 @@ Start with **Network setup** in the OllyPXE web page. It runs the checks below f
 - [Secure Boot](#secure-boot)
 - [Two servers answering](#two-servers-answering)
 - [Windows installer cannot find its files](#windows-installer-cannot-find-its-files)
+- [A boot test does not work](#a-boot-test-does-not-work)
 - [Where are the logs?](#where-are-the-logs)
 - [I forgot the administrator password](#i-forgot-the-administrator-password)
 - [Still stuck](#still-stuck)
@@ -48,6 +49,13 @@ Windows setup reads its files from a file share (SMB) on the OllyPXE address.
 
 - **Network setup** shows whether the share is running. If it says it was **skipped**, something else on the same address is already using port 445 (for example Samba on the same machine, or Unraid itself). Give OllyPXE its own address ([Unraid](install/unraid.md), [Proxmox](install/proxmox.md) do this by default) or turn the other share off.
 - Allow TCP 445 through any firewall.
+
+## A boot test does not work
+
+- **"QEMU is not installed"**: use the image with test support (`docker-compose.vmtest.yml`) or install `qemu-system-x86 ipxe-qemu ovmf tesseract-ocr`; see [Boot tests](boot-tests.md).
+- **It is very slow**: there is no hardware acceleration. Pass `/dev/kvm` into the container, or enable nested virtualisation if OllyPXE itself runs in a virtual machine.
+- **"Timed out ... No client contacted OllyPXE"** in virtual machine mode: the test machine could not reach the server. Make sure the first-stage boot files exist (**Network setup**) and that `OLLY_PXE_HOST` is an address the server itself can connect to.
+- **Result stops at "delivered"**: the boot files were fetched but the screen could not be read. Install `tesseract-ocr` for the screen text check.
 
 ## Where are the logs?
 

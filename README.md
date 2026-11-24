@@ -21,6 +21,7 @@ The application engine is implemented entirely in the Python standard library—
 - [ISO Boot Adapters & Distro Support](#iso-boot-adapters--distro-support)
 - [Directory Structure & State Persistence](#directory-structure--state-persistence)
   - [Host Mounts](#host-mounts)
+- [Boot tests](#boot-tests)
 - [Windows Driver Injection Architecture](#windows-driver-injection-architecture)
 - [Configuration Reference](#configuration-reference)
   - [Boot Menu & Display Settings](#boot-menu--display-settings)
@@ -118,6 +119,7 @@ All three servers run inside the one OllyPXE container (or systemd service) by d
 - **Production-Grade Security**: `scrypt` password hashing, per-IP login throttling (HTTP 429), live-revalidated sessions, a strict Content Security Policy, CSRF tokens, reverse-proxy header verification, strict filename sanitization, path traversal containment, SSRF prevention, and a hardened container (see [Security Model](#security-model)).
 - **Client Boot Milestone Tracking**: Persistent SQLite auditing of client boot requests (`/boot.ipxe`, kernel fetches, and sanboot transfers) viewable via UI and `/api/boots`.
 - **Remote Netconsole Telemetry**: Dedicated Archiso boot presets for AMD APU (`amdgpu.sg_display=0`) and NVIDIA hybrid graphics, paired with a built-in UDP 6666 `netconsole` receiver and `/api/boots/logs` API for real-time kernel printk capture before userspace boots.
+- **Boot Tests From The Web Page**: pick an installer and OllyPXE boots it in a disposable QEMU virtual machine on the server itself (or waits for a machine you power on), skips the menu for that machine only, and reports what it fetched and whether the guest started, with a live screenshot (see [docs/boot-tests.md](docs/boot-tests.md)).
 - **Automated Boot Tests**: a simulated iPXE client covers every boot adapter on legacy BIOS and UEFI, and QEMU tests boot real virtual machines through the full chain on both firmware types (see [tests/README.md](tests/README.md)). CI runs both on every push.
 
 ---
@@ -157,6 +159,8 @@ olly-pxe/
 │   ├── diagnostics.py       # Self-checks behind the Network setup page
 │   ├── detector.py          # ISO format introspection, WIM inspection, metadata
 │   ├── menu.py              # /boot.ipxe menu generator
+│   ├── boottest.py          # Boot tests: one-shot client matching, evidence, verdicts
+│   ├── vmprovider.py        # Where a test machine comes from: manual, or a QEMU virtual machine created here
 │   ├── services.py          # Starts and supervises the built-in TFTP/proxy-DHCP (dnsmasq) and SMB (smbd)
 │   ├── server.py            # HTTP request router (route tables), BaseHTTPRequestHandler, log streaming
 │   ├── tasks.py             # Background task runner, deploy workers, catalog management
@@ -166,7 +170,7 @@ olly-pxe/
 ├── config/                  # Daemon configuration baked into the image
 │   ├── dnsmasq-pxe.conf     # TFTP-only dnsmasq configuration
 │   └── smb-pxe.conf         # Windows WinPE guest Samba configuration
-├── docs/                    # Install guides per platform and troubleshooting
+├── docs/                    # Install guides per platform, boot tests, troubleshooting
 ├── packaging/               # Installers and templates: linux/install.sh, proxmox/create-lxc.sh, unraid/, portainer/
 ├── ipxe/                    # First-stage bootloader build (compiled into the image by the Dockerfile)
 │   ├── build-ipxe.sh        # Builds undionly.kpxe / ipxe.efi / snponly.efi into build/
@@ -183,6 +187,7 @@ olly-pxe/
 ├── Dockerfile               # One image: builds iPXE, bundles wimboot, runs everything
 ├── docker-compose.yml       # The default install: one host-network container, no configuration needed
 ├── docker-compose.split.yml # Advanced: web page, TFTP and SMB as three containers
+├── docker-compose.vmtest.yml # Add-on: QEMU, UEFI firmware and OCR so the Boot tests page can create virtual machines
 ├── .env.example             # Settings template for the split layout (the default compose needs no .env)
 ├── pyproject.toml           # Ruff configuration
 ├── README.md
@@ -202,6 +207,12 @@ olly-pxe/
 | `${OLLY_DOCKER_LOG_DIR}` (split layout, opt-in, default `/var/empty`) | `/docker-logs:ro` | Docker container logs for Web UI service log streaming; exposes every container's logs to the pxe service, so enable deliberately |
 
 The container copies its bundled boot files (`undionly.kpxe`, `ipxe.efi`, `snponly.efi`, `wimboot`, `grub.efi`) into the data directory the first time it starts and never overwrites a file that is already there, so a binary you built yourself is kept.
+
+---
+
+## Boot tests
+
+The **Boot tests** page checks that an installer really boots: OllyPXE starts a disposable QEMU virtual machine on the server (or waits for a computer you power on), sends only that machine straight into the chosen installer, and judges the result from the requests it makes. Guest screenshots and text recognition are used when available. The Docker add-on `docker-compose.vmtest.yml` includes everything needed. Full guide: [docs/boot-tests.md](docs/boot-tests.md).
 
 ---
 

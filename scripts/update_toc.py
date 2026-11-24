@@ -19,7 +19,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCUMENTS = [
     "README.md", "AGENTS.md", "THIRD_PARTY_NOTICES.md", "tests/README.md", "tests/AGENTS.md",
-    "docs/troubleshooting.md", "docs/install/docker.md", "docs/install/unraid.md", "docs/install/portainer.md",
+    "docs/troubleshooting.md", "docs/boot-tests.md", "docs/install/docker.md", "docs/install/unraid.md", "docs/install/portainer.md",
     "docs/install/proxmox.md", "docs/install/linux.md", "docs/install/windows.md",
 ]
 START, END = "<!-- toc -->", "<!-- tocstop -->"

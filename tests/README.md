@@ -20,7 +20,7 @@ Everything here runs on a laptop or on GitHub Actions. Nothing needs access to a
 | Unit and API | `test_metadata.py`, `test_security.py`, `test_pbs_boot.py`, `test_services.py` (embedded services, first-run setup, diagnostics), `test_navigation.js` | Python 3.13 with `hashlib.scrypt`, `node`; on Linux also `7z` and `prlimit` | ~30 s |
 | PXE chain, simulated BIOS and UEFI | `test_boot_chain.py`, `ipxe_sim.py` | nothing extra | ~2 s |
 | Packaging and docs contracts | `test_packaging.py` (installer scripts, Unraid/Portainer templates, release workflow, documentation links) | `bash`; `shellcheck` if present | ~1 s |
-| **PXE boot in QEMU, real BIOS and UEFI** | `e2e/test_qemu_boot.py` | QEMU, OVMF, iPXE binaries you built, one download | 2-10 min |
+| **PXE boot in QEMU, real BIOS and UEFI** | `e2e/test_qemu_boot.py`, `e2e/test_vm_boot_tests.py` (the web feature creating the VM itself) | QEMU, OVMF, iPXE binaries you built, one download | 2-10 min |
 
 ```bash
 # Everything except the QEMU boots (they skip themselves)
