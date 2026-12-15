@@ -10,7 +10,9 @@ These tests prove the served chain is complete and consistent per firmware. Whet
 then actually reaches its UI is verified on hardware by scripts/pxe_vm_boot.py.
 """
 import importlib.util
+import io
 import re
+import tarfile
 import sys
 import tempfile
 import threading
@@ -439,6 +441,24 @@ class InfrastructureContractTests(unittest.TestCase):
         self.assertIn('#define CONSOLE_FRAMEBUFFER', build, 'BIOS needs the framebuffer console for the graphical menu')
         self.assertIn('chain tftp://${next-server}/olly.ipxe', build,
                       'a baked-in boot URL must still fall back to the TFTP stub the isolated test machine serves')
+
+    def test_grub_image_resolves_the_server_from_dhcp(self):
+        data = (REPO_ROOT / 'assets' / 'grub.efi').read_bytes()
+        self.assertIsNone(re.search(rb'(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?![\d.])', data),
+                          'grub.efi must not bake in a private site address')
+        pos = 0
+        while True:
+            pos = data.find(b'ustar', pos + 1)
+            self.assertGreater(pos, 0, 'grub.efi carries its memdisk')
+            try:
+                members = tarfile.open(fileobj=io.BytesIO(data[pos - 257:]), mode='r:').getmembers()
+            except tarfile.TarError:
+                continue
+            break
+        member = next(m for m in members if m.name == 'boot/grub/grub.cfg')
+        config = tarfile.open(fileobj=io.BytesIO(data[pos - 257:]), mode='r:').extractfile(member).read().decode()
+        self.assertIn('net_bootp', config)
+        self.assertIn('(http,${net_default_server}:16001)/grub/', config)
 
     def test_embedded_first_stage_script_chains_the_menu(self):
         embed = (REPO_ROOT / 'ipxe' / 'embed.ipxe').read_text().splitlines()
