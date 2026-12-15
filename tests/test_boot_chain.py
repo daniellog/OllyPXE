@@ -437,6 +437,8 @@ class InfrastructureContractTests(unittest.TestCase):
         self.assertIn('bin-x86_64-efi/snponly.efi', build)
         self.assertEqual(build.count('EMBED="$EMBED_FILE"'), 3)
         self.assertIn('#define CONSOLE_FRAMEBUFFER', build, 'BIOS needs the framebuffer console for the graphical menu')
+        self.assertIn('chain tftp://${next-server}/olly.ipxe', build,
+                      'a baked-in boot URL must still fall back to the TFTP stub the isolated test machine serves')
 
     def test_embedded_first_stage_script_chains_the_menu(self):
         embed = (REPO_ROOT / 'ipxe' / 'embed.ipxe').read_text().splitlines()
