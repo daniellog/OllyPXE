@@ -35,6 +35,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 if [ -n "${OLLY_PXE_BOOT_URL:-}" ]; then
     EMBED_FILE="$tmp/embed.ipxe"
+    # shellcheck disable=SC2016  # ${next-server} is an iPXE variable, not shell
     printf '#!ipxe\ndhcp || shell\nchain %s || chain tftp://${next-server}/olly.ipxe || shell\n' "$OLLY_PXE_BOOT_URL" > "$EMBED_FILE"
     echo "[+] embedding boot URL $OLLY_PXE_BOOT_URL"
 fi
