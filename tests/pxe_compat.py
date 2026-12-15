@@ -15,6 +15,7 @@ import ollypxe.adapters as _adapters_mod
 import ollypxe.util as _util_mod
 import ollypxe.config as _config_mod
 import ollypxe.menu as _menu_mod
+import ollypxe.oidc as oidc
 
 from ollypxe.config import HOST, PORT
 
@@ -98,6 +99,7 @@ from ollypxe.db import (
     list_kernel_logs,
     list_users,
     password_hash,
+    provision_oidc_user,
     record_boot,
     record_kernel_log,
     set_user_enabled,
@@ -200,7 +202,7 @@ from ollypxe.util import bounded_run, profile_category, safe_member
 class _ModuleProxy(sys.modules[__name__].__class__):
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
-        for mod in (_tasks_mod, _server_mod, _db_mod, _detector_mod, _adapters_mod, _util_mod, _config_mod, _menu_mod):
+        for mod in (_tasks_mod, _server_mod, _db_mod, _detector_mod, _adapters_mod, _util_mod, _config_mod, _menu_mod, oidc):
             if hasattr(mod, name):
                 setattr(mod, name, value)
 

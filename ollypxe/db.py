@@ -222,6 +222,9 @@ def _init_schema(connection):
     )
     connection.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY)')
     connection.execute(
+        'CREATE TABLE IF NOT EXISTS oidc_users (subject TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE)'
+    )
+    connection.execute(
         'CREATE TABLE IF NOT EXISTS boot_events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, '
         'client_ip TEXT NOT NULL, stage TEXT NOT NULL, label TEXT NOT NULL, details TEXT NOT NULL DEFAULT \'\')'
     )
@@ -423,3 +426,62 @@ def authenticate(header):
     if bootstrap and PASSWORD and hmac.compare_digest(username.encode(), USER.encode()) and hmac.compare_digest(password.encode(), PASSWORD.encode()):
         return {'username': username, 'role': 'admin', 'bootstrap': True}
     return None
+
+def _oidc_username(connection, base):
+    """Pick a valid username for a new OIDC account, disambiguating collisions."""
+    cleaned = re.sub(r'[^A-Za-z0-9._-]', '', base or '')[:64]
+    if len(cleaned) < 3 or not USERNAME.fullmatch(cleaned):
+        cleaned = 'oidc-user'
+    candidate = cleaned
+    for _ in range(100):
+        taken = connection.execute(
+            'SELECT 1 FROM users WHERE username=? UNION SELECT 1 FROM oidc_users WHERE username=?',
+            (candidate, candidate)
+        ).fetchone()
+        if not taken:
+            return candidate
+        candidate = (cleaned[:50].rstrip('._-') or 'oidc-user') + '-' + secrets.token_hex(4)
+    raise ValueError('Could not allocate a username')
+
+def provision_oidc_user(subject, username, role):
+    """Find or create the local account linked to an OIDC subject, syncing its role from claims."""
+    if not subject:
+        raise ValueError('Missing subject')
+    if role not in ('admin', 'user'):
+        role = 'user'
+    now = int(time.time())
+    with auth_db() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        try:
+            linked = connection.execute('SELECT username FROM oidc_users WHERE subject=?', (subject,)).fetchone()
+            if linked:
+                username = linked[0]
+                row = connection.execute('SELECT role, enabled FROM users WHERE username=?', (username,)).fetchone()
+                if row is None:
+                    salt = os.urandom(16)
+                    connection.execute(
+                        'INSERT INTO users(username,salt,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+                        (username, salt, os.urandom(32), role, 1, now, now)
+                    )
+                else:
+                    current_role, enabled = row
+                    if not enabled:
+                        raise ValueError('This account is disabled')
+                    if current_role != role:
+                        if role == 'admin' or not (current_role == 'admin' and enabled_admin_count(connection) == 1):
+                            connection.execute('UPDATE users SET role=?, updated_at=? WHERE username=?', (role, now, username))
+                        else:
+                            role = current_role
+            else:
+                username = _oidc_username(connection, username)
+                salt = os.urandom(16)
+                connection.execute(
+                    'INSERT INTO users(username,salt,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+                    (username, salt, os.urandom(32), role, 1, now, now)
+                )
+                connection.execute('INSERT INTO oidc_users(subject, username) VALUES(?, ?)', (subject, username))
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return {'username': username, 'role': role, 'bootstrap': False}

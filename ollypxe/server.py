@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import ollypxe.oidc as oidc
 import ollypxe.tasks as tasks
 import ollypxe.web as web
 from ollypxe import boottest, config, diagnostics, vmprovider
@@ -43,6 +44,7 @@ from ollypxe.db import (
     list_boot_events,
     list_kernel_logs,
     list_users,
+    provision_oidc_user,
     record_auth_failure,
     record_boot,
     record_kernel_log,
@@ -310,7 +312,9 @@ class App(BaseHTTPRequestHandler):
         self.send_response(303)
         self.send_header('Location', location)
         if cookie is not None:
-            self.send_header('Set-Cookie', cookie)
+            cookies = [cookie] if isinstance(cookie, str) else cookie
+            for value in cookies:
+                self.send_header('Set-Cookie', value)
         self.send_header('Content-Length', '0')
         self.end_headers()
 
@@ -440,7 +444,7 @@ class App(BaseHTTPRequestHandler):
 
     def login_page(self, error=''):
         message = '<p>' + html.escape(error) + '</p>' if error else ''
-        return web.render_login(message)
+        return web.render_login(message, oidc=oidc.configured())
 
     def admin(self):
         if self.user['role'] == 'admin':
@@ -720,6 +724,70 @@ class App(BaseHTTPRequestHandler):
             return
         self.reply(200, web.render_setup(), 'text/html; charset=utf-8')
 
+    def oidc_cookie(self, value, max_age):
+        cookie = f'olly_oidc={value}; HttpOnly; SameSite=Lax; Path=/oidc; Max-Age={max_age}'
+        return cookie + '; Secure' if self.forwarded_https else cookie
+
+    def get_oidc_login(self):
+        if setup_needed():
+            self.redirect('/setup')
+            return
+        if not oidc.configured():
+            self.send_error(404)
+            return
+        host = self.headers.get('Host', '')
+        if not re.fullmatch(r'(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?', host):
+            self.send_error(400, 'Invalid Host header')
+            return
+        scheme = 'https' if self.forwarded_https else 'http'
+        redirect_uri = f'{scheme}://{host}/oidc/callback'
+        try:
+            url, state = oidc.authorization_url(redirect_uri, self.client_ip)
+        except oidc.OIDCError as exc:
+            LOG.warning('Single sign-on unavailable: %s', exc)
+            self.send_error(502, 'Single sign-on provider unavailable')
+            return
+        self.redirect(url, self.oidc_cookie(state, oidc.PENDING_TTL))
+
+    def get_oidc_callback(self):
+        if setup_needed():
+            self.redirect('/setup')
+            return
+        if not oidc.configured():
+            self.send_error(404)
+            return
+        ip = self.client_ip
+        if auth_locked(ip):
+            self.send_error(429, 'Too many failed login attempts')
+            return
+        query = parse_qs(urlsplit(self.path).query)
+        state = query.get('state', [''])[0]
+        code = query.get('code', [''])[0]
+        cookies = self.headers.get('Cookie', '')
+        cookie_state = next((part.strip()[10:] for part in cookies.split(';') if part.strip().startswith('olly_oidc=')), '')
+        entry = oidc.consume_state(state, ip)
+
+        def fail(reason):
+            record_auth_failure(ip)
+            LOG.warning('Single sign-on failed from %s: %s', ip, reason)
+            self.reply(400, self.login_page('Single sign-on failed'), 'text/html; charset=utf-8')
+
+        if not entry or not cookie_state or not hmac.compare_digest(cookie_state.encode(), state.encode()):
+            fail('invalid or expired state')
+            return
+        if query.get('error') or not code:
+            fail('authorization denied')
+            return
+        try:
+            token = oidc.exchange_code(code, entry['redirect_uri'], entry['verifier'])
+            claims = oidc.verify_id_token(token, entry['nonce'])
+            user = provision_oidc_user(claims['sub'], oidc.claims_to_username(claims), oidc.role_for_claims(claims))
+        except (oidc.OIDCError, ValueError) as exc:
+            fail(str(exc))
+            return
+        clear_auth_failures(ip, user['username'])
+        self.redirect('/', [self.cookie(create_session(user), SESSION_TTL), self.oidc_cookie('', 0)])
+
     def get_index(self):
         if setup_needed():
             self.redirect('/setup')
@@ -751,6 +819,8 @@ class App(BaseHTTPRequestHandler):
         '/api/drivers/catalog': get_driver_catalog,
         '/': get_index,
         '/setup': get_setup,
+        '/oidc/login': get_oidc_login,
+        '/oidc/callback': get_oidc_callback,
         **dict.fromkeys(STATIC_IMAGES, get_static_image),
     }
     GET_PREFIX = (

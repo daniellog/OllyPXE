@@ -27,11 +27,12 @@ def get_app_js() -> str:
     return _APP_JS
 
 
-def render_login(message: str = "") -> str:
+def render_login(message: str = "", oidc: bool = False) -> str:
     global _LOGIN_TEMPLATE
     if _LOGIN_TEMPLATE is None:
         _LOGIN_TEMPLATE = (TEMPLATES_DIR / "login.html").read_text(encoding="utf-8")
-    return _LOGIN_TEMPLATE.replace("{{ MESSAGE }}", message)
+    sso = '<p style=text-align:center><a href=/oidc/login>Sign in with single sign-on</a></p>' if oidc else ""
+    return _LOGIN_TEMPLATE.replace("{{ OIDC }}", sso).replace("{{ MESSAGE }}", message)
 
 
 def render_setup(message: str = "") -> str:

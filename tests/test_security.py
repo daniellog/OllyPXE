@@ -1,16 +1,20 @@
 import base64
 import contextlib
+import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -18,6 +22,88 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tests import pxe_compat as pxe
+
+_TEST_N = 0x00c905b41c72cab30b73da4834199e9bf722320a5cc1f244146bddf5145ec4ad2cfbcb248b551f3c5a3b8517ca5c3f63a6e65a8def4ee5228627c7d00194b25ee2ebca516531d6e73632f3fcd783bb45cad9f42789d573ce614b264bed0ce6bd98c9d2a56c6a693160b2e4ab91b92cba1d7a0aff65295ac645d002a79b7afb896d27d910e86079d27b9b9769f20fe76d45c3f8d3867ace78f1e912b7e80c09315efc41f381747922a3f04539952fbbdd0c891e9eeb754b4fd5a7db0dec72419ac892abd91ba77bd9df4a28fecceaefd920577f2139b49b9aeb4a2315dcff343d9b9d12b0f7b51a02a20bd19c1494041ee8e6231a17afdb29880e90b8d7a4ce59af
+_TEST_D = 0x18f763e0baa3112ca575614d53373f40a8d7153163071f4c77ff279ea18c84c396fc2a6c41a4b0feb5f0b83d324acf2a1de6f644d8041e4f1226bf5f4ae40263e58c09a2eb5738fd22c3e9cdac77385a52ca7f949f559436c23a1de8f196c0ca769a7a6026312d68489f9ced6ad5b2c1d17407373db51ff5f0b93baed44de449d974e9e7327bc19a73231129494ebe8aab447c92d2f9c691de64d1cd691a27045273791c8b2bf37b3cb7d2983d38f36e9f6374c99834b059f3efdbb7b6b1bbf62807aee2858abc36dfee8cd30aff318450b2dcd905d07386a1bfb8cb4538ea4c65ed1c31edf05ac28e7a779f6c018a6a1b381b216732fdfa73550cf6866d4675
+_TEST_E = 0x10001
+OIDC_VARS = ('OLLY_PXE_OIDC_ISSUER', 'OLLY_PXE_OIDC_CLIENT_ID', 'OLLY_PXE_OIDC_CLIENT_SECRET', 'OLLY_PXE_OIDC_SCOPES', 'OLLY_PXE_OIDC_ADMIN_GROUP')
+
+
+def _b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii')
+
+
+def _sign_token(claims, header=None):
+    def encode(value):
+        return _b64url(json.dumps(value, separators=(',', ':')).encode())
+    header = header or {'alg': 'RS256', 'kid': 'test-key'}
+    signing_input = (encode(header) + '.' + encode(claims)).encode('ascii')
+    digest_info = pxe.oidc._SHA256_DIGEST_INFO + hashlib.sha256(signing_input).digest()
+    size = (_TEST_N.bit_length() + 7) // 8
+    encoded = b'\x00\x01' + b'\xff' * (size - len(digest_info) - 3) + b'\x00' + digest_info
+    signature = pow(int.from_bytes(encoded, 'big'), _TEST_D, _TEST_N).to_bytes(size, 'big')
+    return signing_input.decode('ascii') + '.' + _b64url(signature)
+
+
+class _IdPHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, payload):
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        idp = self.server.idp
+        if self.path == '/.well-known/openid-configuration':
+            self.reply(200, {
+                'issuer': idp.issuer,
+                'authorization_endpoint': idp.issuer + '/authorize',
+                'token_endpoint': idp.issuer + '/token',
+                'jwks_uri': idp.issuer + '/jwks',
+            })
+        elif self.path == '/jwks':
+            self.reply(200, {'keys': [{
+                'kty': 'RSA', 'kid': 'test-key', 'alg': 'RS256', 'use': 'sig',
+                'n': _b64url(_TEST_N.to_bytes((_TEST_N.bit_length() + 7) // 8, 'big')),
+                'e': _b64url(_TEST_E.to_bytes(3, 'big')),
+            }]})
+        else:
+            self.reply(404, {'error': 'not_found'})
+
+    def do_POST(self):
+        idp = self.server.idp
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0))).decode()
+        if self.path != '/token':
+            self.reply(404, {'error': 'not_found'})
+            return
+        idp.token_requests.append({'authorization': self.headers.get('Authorization'), 'form': parse_qs(body)})
+        claims = dict(idp.claims)
+        claims.setdefault('iss', idp.issuer)
+        claims.setdefault('aud', 'ollypxe-client')
+        claims.setdefault('exp', int(time.time()) + 300)
+        self.reply(200, {'id_token': _sign_token(claims), 'access_token': 'unused', 'token_type': 'Bearer'})
+
+
+class _FakeIdP:
+    def __init__(self):
+        self.claims = {}
+        self.token_requests = []
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), _IdPHandler)
+        self.server.idp = self
+        self.issuer = f'http://127.0.0.1:{self.server.server_port}'
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
 
 
 class SecurityTests(unittest.TestCase):
@@ -34,6 +120,7 @@ class SecurityTests(unittest.TestCase):
         pxe.IP_FAILURES.clear()
         pxe.RATE_BUCKETS.clear()
         pxe.SESSIONS.clear()
+        pxe.oidc.clear_caches()
 
     def request(self, path, method='GET', headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
@@ -555,6 +642,198 @@ class SecurityTests(unittest.TestCase):
         import olly_pxe
         self.assertTrue(callable(olly_pxe.main))
 
+
+    # --- OIDC Single Sign-On ---
+
+    def fake_idp(self):
+        idp = _FakeIdP()
+        self.addCleanup(idp.close)
+        return idp
+
+    def start_oidc(self, idp):
+        """Point the app at the fake IdP and patch out loopback blocking for this test."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.dict(os.environ, {
+            'OLLY_PXE_OIDC_ISSUER': idp.issuer,
+            'OLLY_PXE_OIDC_CLIENT_ID': 'ollypxe-client',
+            'OLLY_PXE_OIDC_CLIENT_SECRET': 'client-secret',
+            'OLLY_PXE_OIDC_SCOPES': 'openid profile email',
+            'OLLY_PXE_OIDC_ADMIN_GROUP': 'admins',
+        }, clear=False))
+        stack.enter_context(mock.patch.object(pxe, 'ALLOW_PRIVATE_FETCH', True))
+        stack.enter_context(mock.patch.object(pxe, '_address_blocked', return_value=False))
+        stack.enter_context(mock.patch.object(pxe, '_blocked_address', return_value=False))
+        stack.enter_context(mock.patch.object(pxe, 'setup_needed', return_value=False))
+        self.addCleanup(stack.close)
+        pxe.oidc.clear_caches()
+
+    def unset_oidc(self):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.dict(os.environ, {name: '' for name in OIDC_VARS}, clear=False))
+        self.addCleanup(stack.close)
+        pxe.oidc.clear_caches()
+
+    def oidc_login(self, host='olly.example'):
+        status, headers, _ = self.request('/oidc/login', headers={'Host': host})
+        self.assertEqual(status, 303)
+        location = dict(headers)['Location']
+        query = parse_qs(urlsplit(location).query)
+        state = query['state'][0]
+        cookies = [v for k, v in headers if k.lower() == 'set-cookie']
+        entry = pxe.oidc._PENDING[state]
+        return location, query, state, entry, cookies
+
+    def oidc_callback(self, state, cookie_state, code='auth-code'):
+        return self.request(f'/oidc/callback?code={code}&state={state}', headers={'Cookie': f'olly_oidc={cookie_state}'})
+
+    def test_oidc_login_redirects_with_state_nonce_pkce_and_scoped_cookie(self):
+        idp = self.fake_idp()
+        self.start_oidc(idp)
+        location, query, state, entry, cookies = self.oidc_login()
+        self.assertTrue(location.startswith(idp.issuer + '/authorize?'))
+        self.assertEqual(query['response_type'], ['code'])
+        self.assertEqual(query['client_id'], ['ollypxe-client'])
+        self.assertEqual(query['redirect_uri'], ['http://olly.example/oidc/callback'])
+        self.assertEqual(query['scope'], ['openid profile email'])
+        self.assertEqual(query['code_challenge_method'], ['S256'])
+        expected_challenge = _b64url(hashlib.sha256(entry['verifier'].encode('ascii')).digest())
+        self.assertEqual(query['code_challenge'], [expected_challenge])
+        self.assertEqual(query['nonce'], [entry['nonce']])
+        self.assertEqual(len(cookies), 1)
+        self.assertIn(f'olly_oidc={state}', cookies[0])
+        for attribute in ('HttpOnly', 'SameSite=Lax', 'Path=/oidc', 'Max-Age=600'):
+            self.assertIn(attribute, cookies[0])
+
+    def test_oidc_callback_provisions_user_opens_session_and_clears_state_cookie(self):
+        self.temp_auth()
+        idp = self.fake_idp()
+        self.start_oidc(idp)
+        _, _, state, entry, _ = self.oidc_login()
+        idp.claims = {'nonce': entry['nonce'], 'sub': 'subject-1', 'preferred_username': 'sso-admin', 'groups': ['admins']}
+        status, headers, body = self.oidc_callback(state, state)
+        self.assertEqual(status, 303, body)
+        self.assertEqual(dict(headers)['Location'], '/')
+        cookies = [v for k, v in headers if k.lower() == 'set-cookie']
+        session = next(c for c in cookies if c.startswith('olly=')).split(';')[0]
+        cleared = next(c for c in cookies if c.startswith('olly_oidc='))
+        self.assertIn('Max-Age=0', cleared)
+        # token exchange sent the PKCE verifier and client credentials
+        sent = idp.token_requests[0]
+        self.assertEqual(sent['form']['code'], ['auth-code'])
+        self.assertEqual(sent['form']['code_verifier'], [entry['verifier']])
+        self.assertEqual(sent['form']['redirect_uri'], ['http://olly.example/oidc/callback'])
+        self.assertEqual(sent['authorization'], 'Basic ' + base64.b64encode(b'ollypxe-client:client-secret').decode())
+        # session works and the account is an admin
+        self.assertEqual(self.request('/api/settings', headers={'Cookie': session})[0], 200)
+        status, _, users = self.request('/api/users', headers={'Cookie': session})
+        self.assertEqual(status, 200)
+        self.assertIn('sso-admin', users.decode())
+        # the state cannot be replayed
+        status, _, _ = self.oidc_callback(state, state)
+        self.assertEqual(status, 400)
+
+    def test_oidc_callback_rejects_bad_cookie_nonce_and_provider_error(self):
+        self.temp_auth()
+        idp = self.fake_idp()
+        self.start_oidc(idp)
+        # mismatched state cookie
+        _, _, state, entry, _ = self.oidc_login()
+        idp.claims = {'nonce': entry['nonce'], 'sub': 'subject-1', 'preferred_username': 'sso-user'}
+        status, _, body = self.oidc_callback(state, 'not-' + state)
+        self.assertEqual(status, 400)
+        self.assertIn(b'<form method=post action=/login>', body)
+        self.assertIn(b'Single sign-on failed', body)
+        # nonce mismatch
+        _, _, state, entry, _ = self.oidc_login()
+        idp.claims = {'nonce': 'wrong-nonce', 'sub': 'subject-2', 'preferred_username': 'wrong-nonce-user'}
+        status, _, _ = self.oidc_callback(state, state)
+        self.assertEqual(status, 400)
+        # authorization denied by the provider
+        _, _, state, entry, _ = self.oidc_login()
+        status, _, _ = self.request(f'/oidc/callback?error=access_denied&state={state}', headers={'Cookie': f'olly_oidc={state}'})
+        self.assertEqual(status, 400)
+        self.assertEqual(pxe.list_users(), [])
+        self.assertEqual(pxe.SESSIONS, {})
+
+    def test_oidc_callback_failures_are_rate_limited_by_ip(self):
+        idp = self.fake_idp()
+        self.start_oidc(idp)
+        for _ in range(pxe.LOGIN_IP_RATE_LIMIT_MAX):
+            status, _, _ = self.oidc_callback('bogus-state', 'bogus-state')
+            self.assertEqual(status, 400)
+        status, _, _ = self.oidc_callback('bogus-state', 'bogus-state')
+        self.assertEqual(status, 429)
+
+    def test_oidc_disabled_by_default_and_independent_of_first_run_setup(self):
+        self.unset_oidc()
+        with mock.patch.object(pxe, 'setup_needed', return_value=False):
+            self.assertEqual(self.request('/oidc/login')[0], 404)
+            self.assertEqual(self.request('/oidc/callback?state=x&code=y')[0], 404)
+        idp = self.fake_idp()
+        self.unset_oidc()
+        with mock.patch.dict(os.environ, {'OLLY_PXE_OIDC_ISSUER': idp.issuer, 'OLLY_PXE_OIDC_CLIENT_ID': 'ollypxe-client'}), \
+             mock.patch.object(pxe, 'ALLOW_PRIVATE_FETCH', True), \
+             mock.patch.object(pxe, '_address_blocked', return_value=False), \
+             mock.patch.object(pxe, '_blocked_address', return_value=False), \
+             mock.patch.object(pxe, 'setup_needed', return_value=True):
+            pxe.oidc.clear_caches()
+            for path in ('/oidc/login', '/oidc/callback?state=x&code=y'):
+                status, headers, _ = self.request(path)
+                self.assertEqual(status, 303, path)
+                self.assertEqual(dict(headers)['Location'], '/setup')
+
+    def test_oidc_login_rejects_invalid_host_and_login_page_links_sso(self):
+        idp = self.fake_idp()
+        self.start_oidc(idp)
+        status, _, _ = self.request('/oidc/login', headers={'Host': 'evil/host'})
+        self.assertEqual(status, 400)
+        status, _, body = self.request('/')
+        self.assertEqual(status, 200)
+        page = body.decode()
+        self.assertIn('href=/oidc/login', page)
+        self.assertIn('Sign in with single sign-on', page)
+        self.assertIn('<form method=post action=/login>', page)
+        self.assertNotIn('<script', page)
+        self.assertNotIn('onclick', page)
+        self.unset_oidc()
+        pxe.oidc.clear_caches()
+        with mock.patch.object(pxe, 'setup_needed', return_value=False):
+            page = self.request('/')[2].decode()
+        self.assertNotIn('href=/oidc/login', page)
+
+    def test_oidc_id_token_validation_rejects_bad_tokens(self):
+        idp = self.fake_idp()
+        self.start_oidc(idp)
+        claims = {'iss': idp.issuer, 'aud': 'ollypxe-client', 'exp': int(time.time()) + 300, 'nonce': 'nonce-1', 'sub': 'subject-1'}
+        token = _sign_token(claims)
+        self.assertEqual(pxe.oidc.verify_id_token(token, 'nonce-1')['sub'], 'subject-1')
+        bad_tokens = [
+            (_sign_token({**claims, 'nonce': 'other'}), 'nonce', 'nonce-1'),
+            (_sign_token({**claims, 'aud': 'someone-else'}), 'aud', 'nonce-1'),
+            (_sign_token({**claims, 'iss': 'https://other.example'}), 'iss', 'nonce-1'),
+            (_sign_token({**claims, 'exp': int(time.time()) - 120}), 'expired', 'nonce-1'),
+            (_sign_token({**claims, 'sub': ''}), 'subject', 'nonce-1'),
+            (_sign_token(claims, {'alg': 'none', 'kid': 'test-key'}), 'algorithm', 'nonce-1'),
+            (token[:-4] + ('AAAA' if not token.endswith('AAAA') else 'BBBB'), 'signature', 'nonce-1'),
+        ]
+        for bad, label, nonce in bad_tokens:
+            with self.subTest(label=label):
+                with self.assertRaises(pxe.oidc.OIDCError):
+                    pxe.oidc.verify_id_token(bad, nonce)
+
+    def test_oidc_user_provisioning_links_subject_and_refuses_disabled_accounts(self):
+        self.temp_auth()
+        first = pxe.provision_oidc_user('subject-1', 'sso-user', 'user')
+        self.assertEqual(first, {'username': 'sso-user', 'role': 'user', 'bootstrap': False})
+        again = pxe.provision_oidc_user('subject-1', 'ignored-name', 'admin')
+        self.assertEqual(again, {'username': 'sso-user', 'role': 'admin', 'bootstrap': False})
+        other = pxe.provision_oidc_user('subject-2', 'sso-user', 'user')
+        self.assertNotEqual(other['username'], 'sso-user')
+        self.assertEqual(pxe.provision_oidc_user('subject-2', 'sso-user', 'user')['username'], other['username'])
+        pxe.create_user('second-admin', 'correct-horse-battery')
+        pxe.set_user_enabled('sso-user', False)
+        with self.assertRaises(ValueError):
+            pxe.provision_oidc_user('subject-1', 'sso-user', 'admin')
 
 if __name__ == '__main__':
     unittest.main()

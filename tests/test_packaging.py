@@ -79,6 +79,17 @@ class PackagingTests(unittest.TestCase):
         for name in set(re.findall(r'^\s+(OLLY_PXE_[A-Z_]+):\s', self.compose, re.M)):
             self.assertIn(name, known, f'docker-compose.yml sets {name}, which the program never reads')
 
+    def test_oidc_variables_are_documented_and_consumed(self):
+        oidc = {'OLLY_PXE_OIDC_ISSUER', 'OLLY_PXE_OIDC_CLIENT_ID', 'OLLY_PXE_OIDC_CLIENT_SECRET', 'OLLY_PXE_OIDC_SCOPES', 'OLLY_PXE_OIDC_ADMIN_GROUP'}
+        self.assertEqual({name for name in code_variables() if name.startswith('OLLY_PXE_OIDC_')}, oidc)
+        readme = (REPO_ROOT / 'README.md').read_text()
+        for name in sorted(oidc):
+            self.assertIn(f'`{name}`', readme, f'{name} needs a row in the README configuration table')
+        for file in ('docker-compose.yml', 'docker-compose.split.yml'):
+            text = (REPO_ROOT / file).read_text()
+            for name in sorted(oidc):
+                self.assertIn(f'{name}: "${{{name}:-', text, f'{file} must pass {name} with a default')
+
     def test_unraid_template_matches_compose(self):
         root = ET.parse(REPO_ROOT / 'packaging' / 'unraid' / 'olly-pxe.xml').getroot()
         self.assertEqual(root.findtext('Repository'), self.image)

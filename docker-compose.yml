@@ -44,6 +44,11 @@ services:
       OLLY_PXE_SMB: "${OLLY_PXE_SMB:-auto}"
       OLLY_PXE_INTERFACE: "${OLLY_PXE_INTERFACE:-}"
       OLLY_PXE_TRUSTED_PROXIES: "${OLLY_PXE_TRUSTED_PROXIES:-}"
+      OLLY_PXE_OIDC_ISSUER: "${OLLY_PXE_OIDC_ISSUER:-}"
+      OLLY_PXE_OIDC_CLIENT_ID: "${OLLY_PXE_OIDC_CLIENT_ID:-}"
+      OLLY_PXE_OIDC_CLIENT_SECRET: "${OLLY_PXE_OIDC_CLIENT_SECRET:-}"
+      OLLY_PXE_OIDC_SCOPES: "${OLLY_PXE_OIDC_SCOPES:-openid profile email}"
+      OLLY_PXE_OIDC_ADMIN_GROUP: "${OLLY_PXE_OIDC_ADMIN_GROUP:-}"
     volumes:
       - olly-data:/var/lib/olly-pxe
       - olly-isos:/mnt/isos

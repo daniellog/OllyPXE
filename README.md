@@ -249,6 +249,11 @@ Every setting is optional. With Docker, put them in a `.env` file next to `docke
 | `OLLY_PXE_DATA_DIR` | `/var/lib/olly-pxe` | Split layout only: host path for extracted media, configs, databases, and TFTP root. |
 | `OLLY_PXE_ISO_DIR_HOST` | `/mnt/isos` | Split layout only: host storage directory for ISO images. |
 | `OLLY_PXE_TRUSTED_PROXIES` | *(empty)* | Comma-separated reverse proxy IPs trusted to provide `X-Forwarded-For` and `X-Forwarded-Proto`. Nothing is trusted unless set. |
+| `OLLY_PXE_OIDC_ISSUER` | *(unset)* | OIDC issuer URL (for example `https://id.example.com/application/o/ollypxe/`). When empty, single sign-on is disabled. |
+| `OLLY_PXE_OIDC_CLIENT_ID` | *(unset)* | OIDC client ID. Required together with the issuer URL to enable single sign-on. |
+| `OLLY_PXE_OIDC_CLIENT_SECRET` | *(unset)* | OIDC client secret (sent with HTTP Basic on the token request). Leave empty for public PKCE clients. |
+| `OLLY_PXE_OIDC_SCOPES` | `openid profile email` | Space-separated OIDC scopes requested at sign-in. |
+| `OLLY_PXE_OIDC_ADMIN_GROUP` | *(unset)* | Group name or claim value that grants the `admin` role. Sign-ins in this group become administrators; others get read-only accounts. |
 | `OLLY_DOCKER_LOG_DIR` | `/var/empty` | Set to `/var/lib/docker/containers` to enable UI log streaming (opt-in; see Host Mounts). |
 | `OLLY_PXE_SMB_BIND` | `0.0.0.0` | Split layout only: host address the SMB shares (139/445) are published on; Samba also only answers private networks (`hosts allow`). |
 | `OLLY_PXE_FETCH_ALLOW_PRIVATE` | *(unset)* | Set to `1` to let ISO/driver URL fetches reach private (RFC1918) addresses such as a local mirror. |
@@ -409,6 +414,7 @@ By default the binaries chain to `http://<server>:16001/boot.ipxe`, where `<serv
 - **CSRF Defense**: Mutation requests originating from browsers require valid CSRF tokens.
 - **Payload Bounds**: Strict request body length enforcement on all mutation endpoints to prevent memory exhaustion attacks.
 - **Filesystem Isolation**: File names are checked against strict regex allowlists. Archive unpacking rejects path traversal components (`..`) and absolute symlinks.
+- **Single Sign-On (OIDC)**: Optional OpenID Connect login uses the authorization code flow with PKCE, CSRF `state`, and `nonce`, verified against the provider's JWKS (RS256). Accounts are provisioned on first sign-in with an unusable local password; sessions are re-validated on every request. Configure via `OLLY_PXE_OIDC_*`; the callback is `http(s)://<your-host>/oidc/callback`.
 - **SSRF Hardening**: URL fetch endpoints deny private, loopback, link-local, multicast, and cloud metadata addresses, validate redirects, and re-check the resolved address at connection time (no DNS-rebinding window). Set `OLLY_PXE_FETCH_ALLOW_PRIVATE=1` to permit private LAN mirrors.
 - **Container Hardening**: The container drops all capabilities except the few the daemons need (binding TFTP/SMB ports, dropping privileges), runs with a read-only root filesystem and `no-new-privileges`, the base image is pinned by digest, and `wimboot` is downloaded against a pinned checksum. Release images carry SBOM and provenance attestations. `assets/SHA256SUMS` records the committed `grub.efi` checksum (verified in CI).
 - **Public Boot Endpoints**: PXE firmware endpoints (`/boot.ipxe`, `/isos/*`, `/bootfiles/*`) are public by design, as PXE firmware does not support authentication headers. Boot attempts are recorded in SQLite `boot_events` for auditability.
