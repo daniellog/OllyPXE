@@ -352,7 +352,7 @@ class LocalQemu:
         """Where machine disks live: OLLY_PXE_VM_DIR, else the data folder (never /tmp, a small tmpfs in the hardened container)."""
         root = Path(os.environ.get('OLLY_PXE_VM_DIR') or tasks.ROOT / 'vmtest')
         root.mkdir(parents=True, exist_ok=True)
-        os.chmod(root, 0o711)  # noqa: S103  # the sandbox user may enter its own folder below but cannot list this one
+        os.chmod(root, 0o711)  # noqa: S103  # nosec B103  # the sandbox user may enter its own folder below but cannot list this one
         cutoff = time.time() - 24 * 3600
         for old in root.glob('olly-pxe-vmtest-*'):  # leftovers from a crash or a kill
             try:

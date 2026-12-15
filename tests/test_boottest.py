@@ -531,9 +531,10 @@ class AdvancedOptionTests(BootTestCase):
         boottest.cancel(test.id)
         self.wait_for(lambda: test.state in boottest.FINISHED)
         boottest.TESTS.clear()
-        custom = boottest.start('win11', 'qemu', 'uefi', interactive=True, memory=6144, cpus=3, disk_gb=100, network='open', boot_order='network-only', max_minutes=30)
+        cpus = 1 if vmprovider.limits()['cpus'][1] < 3 else 3
+        custom = boottest.start('win11', 'qemu', 'uefi', interactive=True, memory=6144, cpus=cpus, disk_gb=100, network='open', boot_order='network-only', max_minutes=30)
         settings = custom.summary()['settings']
-        self.assertEqual((settings['memory'], settings['cpus'], settings['disk_gb'], settings['network'], settings['boot_order'], settings['max_minutes']), (6144, 3, 100, 'open', 'network-only', 30))
+        self.assertEqual((settings['memory'], settings['cpus'], settings['disk_gb'], settings['network'], settings['boot_order'], settings['max_minutes']), (6144, cpus, 100, 'open', 'network-only', 30))
         self.assertEqual(custom.max_runtime, 30 * 60)
 
     def test_windows_gets_more_memory_and_disk_by_default(self):

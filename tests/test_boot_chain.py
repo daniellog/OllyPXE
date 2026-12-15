@@ -392,7 +392,9 @@ class InfrastructureContractTests(unittest.TestCase):
         self.assertIn(str(pxe_services.DEFAULTS_DIR) + '/tftp/', dockerfile)
         self.assertIn(str(pxe_services.DEFAULTS_DIR) + '/assets/wimboot', dockerfile)
         self.assertIn(str(pxe_services.DEFAULTS_DIR) + '/assets/grub.efi', dockerfile)
-        self.assertRegex(dockerfile, r'ADD --checksum=sha256:[0-9a-f]{64}\s+\\?\s*https://github\.com/ipxe/wimboot/', 'wimboot must be pinned and verified')
+        self.assertRegex(dockerfile, r'https://github\.com/ipxe/wimboot/releases/download/v2\.9\.0/wimboot', 'wimboot must be version-pinned')
+        self.assertIn('5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3', dockerfile)
+        self.assertIn('sha256sum -c', dockerfile, 'wimboot download must be verified')
         self.assertIn('dnsmasq', dockerfile)
         self.assertIn('samba', dockerfile)
 

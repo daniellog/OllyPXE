@@ -26,9 +26,14 @@ RUN --mount=type=cache,target=/cache \
 
 
 # --- Stage 2: wimboot (GPL-2.0+ Windows PE loader), verified against a pinned checksum -------------------
-FROM scratch AS wimboot
-ADD --checksum=sha256:5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3 \
-    https://github.com/ipxe/wimboot/releases/download/v2.9.0/wimboot /wimboot
+FROM ${PYTHON_IMAGE} AS wimboot
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates \
+ && curl -fsSL -o /wimboot https://github.com/ipxe/wimboot/releases/download/v2.9.0/wimboot \
+ && echo "5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3  /wimboot" > /wimboot.sums \
+ && sha256sum -c /wimboot.sums \
+ && rm -f /wimboot.sums \
+ && rm -rf /var/lib/apt/lists/*
 
 
 # --- Final image ------------------------------------------------------------------------------------------
