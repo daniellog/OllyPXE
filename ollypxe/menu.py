@@ -70,7 +70,7 @@ def _category_menu(name, items, groups, menu_timeout_ms):
         heading, group, empty = groups[key]
         if group:
             lines += [f'item --gap -- {heading}']
-            lines += [f"item iso-{p['slug']} {p['title']}" for p in group]
+            lines += [f"item iso-{p['slug']} {p['title']}{p.get('label', '')}" for p in group]
         elif not is_all:
             lines += [f'item --gap -- {heading}', f'item --gap -- {empty}']
     if is_all and not items:

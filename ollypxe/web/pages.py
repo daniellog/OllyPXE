@@ -29,7 +29,7 @@ def _iso_rows(deployed):
         toggle_label = 'Disable' if profile and profile['enabled'] else 'Enable'
         rows.append(
             f'<tr data-file="{quoted}"><td><strong>{html.escape(name)}</strong><br><small>{size:.2f} GiB</small>{driver_option}</td>'
-            f'{tasks.meta_cell(name)}{tasks.boot_cell(name, profile)}<td><span class=rowstate data-file="{quoted}"></span>{html.escape(state)}</td>'
+            f'{tasks.meta_cell(name, profile)}{tasks.boot_cell(name, profile)}<td><span class=rowstate data-file="{quoted}"></span>{html.escape(state)}</td>'
             f'<td class="manage admin"><button {_action("run", "scan", name)}>Scan</button> '
             f'<button {_action("deployIso", name)} {"disabled" if profile else ""}>Deploy</button> '
             f'<button {_action("run", "undeploy", name)} {"" if profile else "disabled"}>Undeploy</button> '

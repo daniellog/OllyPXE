@@ -68,6 +68,8 @@ from ollypxe.tasks import (
     kick_scan,
     load_catalog,
     load_settings,
+    menu_label,
+    metadata,
     profiles,
     refresh_catalog,
     rename_iso,
@@ -485,7 +487,8 @@ class App(BaseHTTPRequestHandler):
         if direct:
             self.reply(200, direct)
             return
-        items = [p for p in profiles() if p.get('enabled')]
+        meta = metadata()
+        items = [{**p, 'label': menu_label(p, meta.get(p.get('filename') or ''))} for p in profiles() if p.get('enabled')]
         self.reply(200, boot_menu(items, load_settings(), config.advertised_host(), config.PORT, profile_category))
 
     def get_boot_script(self, slug):

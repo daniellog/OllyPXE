@@ -563,6 +563,39 @@ class VersionDetectionTests(unittest.TestCase):
             self.assertEqual(pxe.volume_label(Path(directory) / 'missing.iso'), '')
 
 
+class IsoLabelTests(unittest.TestCase):
+    def test_arch_from_metadata(self):
+        self.assertEqual(pxe.iso_labels({'os': 'Debian', 'arch': 'amd64'}, 'debian.iso')['arch'], 'amd64')
+
+    def test_arch_fallback_from_filename_and_volume(self):
+        self.assertEqual(pxe.iso_labels({'volume': 'HBCD_PE_x64'}, 'HBCD_PE_x64.iso')['arch'], 'amd64')
+        self.assertEqual(pxe.iso_labels({'volume': 'DBAN'}, 'dban-2.3.0_i586.iso')['arch'], 'x86')
+        self.assertEqual(pxe.iso_labels({'volume': 'Bazzite-Live'}, 'bazzite-x86_64-stable.iso')['arch'], 'amd64')
+
+    def test_firmware_archiso_nbd_is_uefi_only(self):
+        self.assertEqual(pxe.iso_labels({}, 'x.iso', {'kind': 'archiso-nbd'})['firmware'], 'UEFI only')
+        self.assertEqual(pxe.iso_labels({'adapter': 'archiso'}, 'x.iso')['firmware'], 'BIOS + UEFI')
+
+    def test_base_distro(self):
+        self.assertEqual(pxe.iso_labels({'os': 'CachyOS'})['distro'], 'Arch')
+        self.assertEqual(pxe.iso_labels({'os': 'Bazzite'})['distro'], 'Fedora')
+        self.assertEqual(pxe.iso_labels({'os': 'Arch Linux'})['distro'], 'Arch')
+
+    def test_menu_label(self):
+        m = {'os': 'CachyOS', 'arch': 'amd64', 'volume': 'COS_202608'}
+        p = {'title': 'CachyOS Desktop', 'filename': 'cachyos.iso', 'kind': 'archiso'}
+        self.assertEqual(pxe.menu_label(p, m), ' [BIOS + UEFI | amd64 | Arch]')
+        self.assertEqual(pxe.menu_label(p, None), '')
+
+    def test_meta_cell_renders_chips(self):
+        m = {'os': 'Bazzite', 'volume': 'Bazzite-Live', 'adapter': 'dracut-cifs', 'arch': None}
+        with mock.patch.object(pxe, 'metadata', return_value={'bazzite-x86_64.iso': m}):
+            cell = pxe.meta_cell('bazzite-x86_64.iso', {'kind': 'dracut-cifs'})
+        self.assertIn('BIOS + UEFI', cell)
+        self.assertIn('amd64', cell)
+        self.assertIn('Fedora', cell)
+        self.assertNotIn('None', cell)
+
 class LabelEscapingTests(unittest.TestCase):
     def test_os_label_escapes_hostile_text(self):
         label = pxe.os_label({'os': '<script>bad</script>', 'version': None})

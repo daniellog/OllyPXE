@@ -1052,6 +1052,53 @@ def boot_method_line(kind, m):
     return text + ((' · ' + ram) if ram else '')
 
 
+_ARCH_PATTERNS = (
+    (r'aarch64|arm64', 'arm64'),
+    (r'x86[-_]?64|amd64|x64|64[-_]?bit', 'amd64'),
+    (r'i[3-6]86|x86(?![-_]?64)|ia32', 'x86'),
+)
+
+def iso_labels(m, filename='', profile=None):
+    """Derived boot labels: firmware support, architecture and base distro.
+
+    Only `archiso-nbd` is UEFI-only (it chains `bios-unsupported` on legacy firmware);
+    every other adapter boots from both BIOS and UEFI.
+    """
+    m = m or {}
+    kind = (profile or {}).get('kind') or m.get('adapter')
+    firmware = 'UEFI only' if kind == 'archiso-nbd' else 'BIOS + UEFI'
+    arch = str(m['arch']) if m.get('arch') else None
+    if not arch:
+        text = f"{filename or ''} {m.get('volume') or ''}".lower()
+        arch = next((name for pattern, name in _ARCH_PATTERNS if re.search(pattern, text)), None)
+    osn = str(m.get('os') or '').strip()
+    low = osn.lower()
+    if not low:
+        distro = None
+    elif 'cachy' in low:
+        distro = 'Arch'
+    elif 'bazzite' in low:
+        distro = 'Fedora'
+    elif 'mint' in low:
+        distro = 'Ubuntu'
+    elif 'windows' in low:
+        distro = 'Windows'
+    else:
+        distro = {'arch linux': 'Arch', 'unknown': ''}.get(low, osn)
+    return {'firmware': firmware, 'arch': arch, 'distro': distro or None}
+
+def menu_label(p, m):
+    """Concise suffix for an iPXE menu item, or '' when the ISO has not been scanned."""
+    if not m:
+        return ''
+    labels = iso_labels(m, p.get('filename') or '', p)
+    parts = [labels['firmware']]
+    if labels['arch']:
+        parts.append(labels['arch'])
+    if labels['distro'] and labels['distro'].lower() not in (p.get('title') or '').lower():
+        parts.append(labels['distro'])
+    return ' [' + ' | '.join(parts) + ']'
+
 def os_label(m):
     osn = html.escape(str(m.get('os') or 'unknown'))
     ver = m.get('version')
@@ -1076,7 +1123,7 @@ def is_windows_iso(name, profile=None):
     return 'windows' in os_name or name.lower().startswith('win')
 
 
-def meta_cell(name):
+def meta_cell(name, profile=None):
     m = metadata().get(name)
     if not m:
         return '<td class=unknown>not scanned</td>'
@@ -1085,15 +1132,16 @@ def meta_cell(name):
         bits.append('build ' + html.escape(str(m['build'])))
     if m.get('editions'):
         bits.append(str(m['editions']) + ' editions')
-    if m.get('arch'):
-        bits.append(html.escape(str(m['arch'])))
     if m.get('codename'):
         bits.append(html.escape(str(m['codename'])))
     if m.get('minimum_client_version'):
         bits.append('MinClient ' + html.escape(str(m['minimum_client_version'])))
     detail = ' &middot; '.join(bits)
+    labels = iso_labels(m, name, profile)
+    chips = ''.join(f'<span class=tag>{html.escape(labels[k])}</span> ' for k in ('firmware', 'arch', 'distro') if labels.get(k))
     return (f"<td>{os_label(m)}"
             f"{('<div class=sub>' + detail + '</div>') if detail else ''}"
+            f"{('<div>' + chips.strip() + '</div>') if chips else ''}"
             f"<small>via {html.escape(str(m.get('source','none')))} &middot; {html.escape(str(m.get('confidence','none')))} confidence</small></td>")
 
 
