@@ -1,0 +1,11 @@
+title = "OllyPXE gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documentation examples show the literal placeholder admin:PASSWORD"
+regexTarget = "match"
+regexes = [
+  '''curl -u admin:PASSWORD''',
+]

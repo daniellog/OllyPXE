@@ -70,7 +70,7 @@ jobs:
       - name: Bandit
         run: bandit -r olly_pxe.py ollypxe scripts/generate_menu_png.py -ll
       - name: Gitleaks (MIT-licensed CLI, scans the full history)
-        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 detect --source /repo --redact --no-banner
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 detect --source /repo --config /repo/.gitleaks.toml --redact --no-banner
 
   docker:
     runs-on: ubuntu-latest

@@ -1,0 +1,6 @@
+# Hadolint configuration.
+# DL3006: the base image is pinned by digest through ARG PYTHON_IMAGE (see Dockerfile).
+# DL3008: Debian apt packages are deliberately unpinned so builds pick up security updates.
+ignored:
+  - DL3006
+  - DL3008

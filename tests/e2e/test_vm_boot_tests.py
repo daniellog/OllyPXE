@@ -90,7 +90,7 @@ class VmBootTestFeature(unittest.TestCase):
             return json.loads(response.read())
 
     def run_boot_test(self, firmware):
-        started = self.api('/api/boot-tests', {'slug': 'alpine-archiso', 'provider': 'qemu', 'firmware': firmware, 'timeout': self.timeout})
+        started = self.api('/api/boot-tests', {'slug': 'alpine-archiso', 'provider': 'qemu', 'firmware': firmware, 'timeout': self.timeout, 'disk_gb': 8})
         deadline = time.time() + self.timeout + 60
         detail = started
         while time.time() < deadline:

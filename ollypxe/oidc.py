@@ -81,9 +81,9 @@ def _opener():
 
 def _fetch(url, data=None, headers=None):
     _require_https(url)
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'olly-pxe', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'olly-pxe', **(headers or {})})  # noqa: S310  (scheme checked by _require_https)
     try:
-        with _opener().open(request, timeout=HTTP_TIMEOUT) as response:  # noqa: S310  # nosec B310  (scheme checked by _require_https)
+        with _opener().open(request, timeout=HTTP_TIMEOUT) as response:  # nosec B310
             body = response.read(MAX_RESPONSE + 1)
     except (OSError, urllib.error.URLError, ValueError) as exc:
         raise OIDCError(f'OIDC request failed: {exc}') from None
