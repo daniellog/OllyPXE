@@ -33,7 +33,7 @@ Open work, roughly in priority order. Tick items off (or delete them) as they la
 
 ## Before going public
 
-- [ ] Re-clone the remote and re-scan the whole history (`gitleaks detect`, plus a search for internal hostnames, addresses and personal emails) now that it has been rewritten.
-- [ ] Ask the Git host to garbage-collect the old objects, and check for forks, mirrors and open pull requests that still hold them.
-- [ ] Decide whether `poc/refind-boot` should be published at all.
-- [ ] Confirm the copyright notices and `THIRD_PARTY_NOTICES.md` are final.
+- [x] Re-clone the remote and re-scan the whole history (`gitleaks detect`, plus a search for internal hostnames, addresses and personal emails) now that it has been rewritten.
+- [x] Ask the Git host to garbage-collect the old objects, and check for forks, mirrors and open pull requests that still hold them.
+- [x] Decide whether `poc/refind-boot` should be published at all.
+- [x] Confirm the copyright notices and `THIRD_PARTY_NOTICES.md` are final.
