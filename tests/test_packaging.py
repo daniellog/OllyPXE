@@ -125,6 +125,15 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('ghcr.io/${{ github.repository }}', self.release)
         self.assertIn('python -m unittest', self.release, 'releases are gated on the tests')
 
+    def test_container_workflow_builds_multi_arch_without_pushing_pull_requests(self):
+        container = (REPO_ROOT / '.github' / 'workflows' / 'container.yml').read_text()
+        self.assertIn("push: ${{ github.event_name == 'push' }}", container)
+        self.assertIn('linux/amd64,linux/arm64', container)
+        self.assertIn('provenance: mode=max', container)
+        self.assertIn('sbom: true', container)
+        self.assertIn('cancel-in-progress: true', container)
+        self.assertNotIn('pull_request_target', container)
+
 
 class DocumentationLinkTests(unittest.TestCase):
     """Every relative link and anchor in the Markdown documents must resolve."""

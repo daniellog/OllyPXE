@@ -64,6 +64,8 @@ Open `http://<this machine>:16001/`, enter the code and create your account. The
 
 > Network booting needs the server to sit directly on your network, so install it on a Linux machine, a Proxmox/Unraid host or a Linux VM. Docker Desktop on Windows or macOS cannot do this.
 
+Tagged releases publish `ghcr.io/daniellog/ollypxe:latest` (and version tags). Pushes to `main` also publish an `edge` image and `sha-<short>` tags for testing the latest commit; pull requests build the image without pushing it.
+
 ---
 
 ## Architecture & Boot Flow
