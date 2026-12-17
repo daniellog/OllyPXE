@@ -33,6 +33,7 @@ The application engine is implemented entirely in the Python standard library—
 - [Testing & Verification](#testing--verification)
   - [Security & Quality Scanning](#security--quality-scanning)
 - [Versioning and releases](#versioning-and-releases)
+- [Contributing](#contributing)
 - [License](#license)
 - [In memory of Olly](#in-memory-of-olly)
 <!-- tocstop -->
@@ -464,6 +465,15 @@ OllyPXE follows semantic versioning and the repository's [`VERSION`](VERSION) fi
   match `VERSION`, then publishes the multi-architecture GHCR image, release files and GitHub release.
 - At runtime the version is `OLLY_PXE_VERSION` if set, otherwise `VERSION` (a leading `v` is stripped). It is shown on
   the **Network setup** page, in `GET /api/diagnostics`, and by `python3 olly_pxe.py --version`.
+
+---
+
+## Contributing
+
+Bug reports, documentation fixes and pull requests are welcome — see [CONTRIBUTING.md](.github/CONTRIBUTING.md) and
+[AGENTS.md](AGENTS.md). Please report security problems privately through
+[SECURITY.md](.github/SECURITY.md) rather than in a public issue. This project follows the
+[Contributor Covenant](.github/CODE_OF_CONDUCT.md).
 
 ---
 

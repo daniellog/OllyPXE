@@ -1,0 +1,6 @@
+# Default owners for everything in the repository.
+* @daniellog
+
+/.github/ @daniellog
+/assets/ @daniellog
+/ipxe/ @daniellog

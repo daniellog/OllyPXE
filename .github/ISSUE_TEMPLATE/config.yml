@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/daniellog/OllyPXE/security/advisories/new
+    about: Please report vulnerabilities privately rather than in a public issue.
+  - name: Troubleshooting guide
+    url: https://github.com/daniellog/OllyPXE/blob/main/docs/troubleshooting.md
+    about: Check the troubleshooting guide before opening a bug report.

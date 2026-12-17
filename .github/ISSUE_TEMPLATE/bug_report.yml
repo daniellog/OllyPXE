@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in OllyPXE did not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here — use the [security advisory form](https://github.com/daniellog/OllyPXE/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: OllyPXE version
+      description: From `python3 olly_pxe.py --version`, the About/Network setup page, or `/api/diagnostics`.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation
+      options:
+        - Docker / Compose (all-in-one)
+        - Docker / Compose (split layout)
+        - systemd
+        - Proxmox LXC
+        - Unraid
+        - Running from a checkout
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Include what you expected and what actually happened, with log lines if you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client machine
+      description: Firmware (BIOS/UEFI), secure boot, network, and the OS or ISO being booted.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS, container/runtime version, and any relevant `OLLY_PXE_*` variables (never paste secrets).
