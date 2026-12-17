@@ -7,6 +7,7 @@ import sys
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -124,6 +125,24 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('sbom: true', self.release)
         self.assertIn('ghcr.io/${{ github.repository }}', self.release)
         self.assertIn('python -m unittest', self.release, 'releases are gated on the tests')
+
+    def test_release_tag_must_match_version_file(self):
+        self.assertIn('test "v$(cat VERSION)" = "$GITHUB_REF_NAME"', self.release)
+        self.assertIn('olly_pxe.py VERSION ollypxe', self.release)
+        self.assertEqual(self.image, 'ghcr.io/daniellog/ollypxe:latest')
+
+    def test_version_file_is_semver_and_shipped_everywhere(self):
+        version = (REPO_ROOT / 'VERSION').read_text().strip()
+        self.assertRegex(version, r'^\d+\.\d+\.\d+$')
+        self.assertIn('VERSION', self.install)
+        self.assertIn('COPY olly_pxe.py VERSION', (REPO_ROOT / 'Dockerfile').read_text())
+        from ollypxe.version import read_version
+        with mock.patch.dict('os.environ', {'OLLY_PXE_VERSION': ''}):
+            self.assertEqual(read_version(), version)
+        with mock.patch.dict('os.environ', {'OLLY_PXE_VERSION': 'v1.2.3'}):
+            self.assertEqual(read_version(), '1.2.3')
+        with mock.patch.dict('os.environ', {'OLLY_PXE_VERSION': 'dev'}):
+            self.assertEqual(read_version(), 'dev')
 
     def test_container_workflow_builds_multi_arch_without_pushing_pull_requests(self):
         container = (REPO_ROOT / '.github' / 'workflows' / 'container.yml').read_text()

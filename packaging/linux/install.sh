@@ -143,6 +143,7 @@ install_files() {
     mkdir -p "$APP_DIR" "$DEFAULTS_DIR" "$DATA_DIR" "$ISO_DIR" "$ENV_DIR"
     if [ -n "${OLLY_PXE_SRC:-}" ]; then
         cp -R "$OLLY_PXE_SRC/olly_pxe.py" "$OLLY_PXE_SRC/ollypxe" "$OLLY_PXE_SRC/config" "$OLLY_PXE_SRC/assets" "$APP_DIR/"
+        cp "$OLLY_PXE_SRC/VERSION" "$APP_DIR/"
         cp "$OLLY_PXE_SRC/LICENSE" "$OLLY_PXE_SRC/NOTICE" "$OLLY_PXE_SRC/THIRD_PARTY_NOTICES.md" "$APP_DIR/"
         rm -rf "$APP_DIR/assets/olly"
         if [ -n "${OLLY_PXE_BOOT_FILES:-}" ]; then cp -R "$OLLY_PXE_BOOT_FILES"/. "$DEFAULTS_DIR/"; fi

@@ -1,10 +1,10 @@
 """Self-checks behind the "Network setup" page: is this install ready, and what must the DHCP server say?"""
-import os
 import socket
 import struct
 import time
 
 from ollypxe import config, db, services, tasks
+from ollypxe.version import VERSION
 
 
 def tftp_read(host, filename, port=services.TFTP_PORT, timeout=2.0):
@@ -89,5 +89,5 @@ def collect():
         'proxy_dhcp': status.get('proxy_dhcp', {}).get('state') == 'running',
         'problems': problems,
         'checked_at': int(time.time()),
-        'version': os.getenv('OLLY_PXE_VERSION', 'dev'),
+        'version': VERSION,
     }

@@ -3,6 +3,7 @@
 import logging
 import os
 import signal
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -12,6 +13,7 @@ from ollypxe.db import PASSWORD, setup_needed, setup_token
 from ollypxe.detector import SCAN_VERSION
 from ollypxe.server import App, start_netconsole
 from ollypxe.tasks import ISOS, ROOT, iso_names, kick_scan, metadata, refresh_catalog_loop
+from ollypxe.version import VERSION
 
 
 def main():
@@ -43,4 +45,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if '--version' in sys.argv[1:]:
+        print(VERSION)
+    else:
+        main()

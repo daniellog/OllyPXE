@@ -32,6 +32,7 @@ The application engine is implemented entirely in the Python standard library—
 - [Security Model](#security-model)
 - [Testing & Verification](#testing--verification)
   - [Security & Quality Scanning](#security--quality-scanning)
+- [Versioning and releases](#versioning-and-releases)
 - [License](#license)
 - [In memory of Olly](#in-memory-of-olly)
 <!-- tocstop -->
@@ -451,6 +452,18 @@ OllyPXE maintains a strict zero-dependency standard library design for its runti
 | **Ruff** | Python linting and code quality | `ruff check .` |
 | **Gitleaks** | Secret and credential leak detection (including history) | `gitleaks detect --source .` |
 | **Hadolint / Trivy** | Container definition & vulnerability scanning | `hadolint Dockerfile`, `trivy image olly-pxe:latest` |
+
+---
+
+## Versioning and releases
+
+OllyPXE follows semantic versioning and the repository's [`VERSION`](VERSION) file is the single source of truth.
+
+- Bump `VERSION` in the same change as every user-visible change.
+- Cut a release by pushing a tag `v<VERSION>` (for example `v0.1.0`). The release workflow refuses a tag that does not
+  match `VERSION`, then publishes the multi-architecture GHCR image, release files and GitHub release.
+- At runtime the version is `OLLY_PXE_VERSION` if set, otherwise `VERSION` (a leading `v` is stripped). It is shown on
+  the **Network setup** page, in `GET /api/diagnostics`, and by `python3 olly_pxe.py --version`.
 
 ---
 

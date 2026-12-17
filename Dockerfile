@@ -38,10 +38,11 @@ RUN apt-get update \
 
 # --- Final image ------------------------------------------------------------------------------------------
 FROM ${PYTHON_IMAGE}
-ARG VERSION=dev
+ARG VERSION=
 LABEL org.opencontainers.image.title="OllyPXE" \
       org.opencontainers.image.description="Self-hosted network boot server: PXE/iPXE menu, ISO library and Windows/Linux installers" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -63,7 +64,7 @@ RUN if [ "$VM_TESTS" = "1" ]; then \
     fi
 
 WORKDIR /app
-COPY olly_pxe.py ./
+COPY olly_pxe.py VERSION ./
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/olly-pxe/
 COPY config/ /app/config/
 COPY ollypxe/ /app/ollypxe/

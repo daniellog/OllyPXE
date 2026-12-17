@@ -23,6 +23,7 @@ detailed rules in [tests/AGENTS.md](tests/AGENTS.md).
 - [Test ISO](#test-iso)
 - [Installation and packaging](#installation-and-packaging)
 - [Deployment](#deployment)
+  - [Versioning](#versioning)
 <!-- tocstop -->
 
 ## Layout
@@ -154,3 +155,10 @@ docker compose logs olly-pxe | grep "Setup code"
 Then point your DHCP server at the host (`OLLY_PXE_PROXY_DHCP=on`, or next-server / option 66 and boot file name /
 option 67: `undionly.kpxe` for legacy BIOS clients, `ipxe.efi` for UEFI clients). **Network setup** in the web page
 shows the exact values. The three-container layout is `docker-compose.split.yml`.
+
+### Versioning
+
+`VERSION` (semantic version, no `v`) is the single source of truth; `ollypxe/version.py` reads it and lets
+`OLLY_PXE_VERSION` override it for images built from a release tag. Bump `VERSION` in the same change as any
+user-visible change. A release is a `v<VERSION>` tag; `.github/workflows/release.yml` fails if the tag and `VERSION`
+disagree. Keep `VERSION` in the release tarball, the image and `install.sh` copies.
