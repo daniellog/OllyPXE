@@ -1,3 +1,4 @@
+# probe: exercise the path-filtered pull request jobs
 """The OllyPXE version: the VERSION file, overridden by OLLY_PXE_VERSION for tagged builds."""
 import os
 from pathlib import Path
