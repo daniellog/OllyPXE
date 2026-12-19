@@ -472,7 +472,8 @@ OllyPXE follows semantic versioning and the repository's [`VERSION`](VERSION) fi
 Bug reports, documentation fixes and pull requests are welcome — see [CONTRIBUTING.md](.github/CONTRIBUTING.md) and
 [AGENTS.md](AGENTS.md). Please report security problems privately through
 [SECURITY.md](.github/SECURITY.md) rather than in a public issue. This project follows the
-[Contributor Covenant](.github/CODE_OF_CONDUCT.md).
+[Contributor Covenant](.github/CODE_OF_CONDUCT.md). Parts of OllyPXE were developed with the help of large
+language models (LLMs), and LLM-assisted pull requests are welcome.
 
 ---
 

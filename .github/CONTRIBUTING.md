@@ -25,6 +25,12 @@ Work on a topic branch and open a pull request against `main`. Keep commits focu
 docs in the same change as the code, and describe anything you could not test (Unraid, Portainer, a real Proxmox
 host, real-LAN proxy DHCP).
 
+## AI-assisted contributions
+
+Parts of OllyPXE were developed with the help of large language models (LLMs). Pull requests produced or
+assisted by LLMs are welcome under the same rules as any other contribution: the tests must pass, a human
+submitter is responsible for the change and understands it, and the pull request should say that an LLM was used.
+
 ## License
 
 By contributing you agree that your contribution is licensed under the [Apache License 2.0](../LICENSE).
