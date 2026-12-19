@@ -21,7 +21,7 @@ OLLY_PXE_E2E=1 python3 -m unittest tests.e2e.test_qemu_boot -v   # real QEMU boo
 python3 scripts/update_toc.py              # after editing any Markdown heading
 ```
 
-Pull the `dev` branch, work on a topic branch and open a pull request against `dev`. Keep commits focused, update the
+Work on a topic branch and open a pull request against `main`. Keep commits focused, update the
 docs in the same change as the code, and describe anything you could not test (Unraid, Portainer, a real Proxmox
 host, real-LAN proxy DHCP).
 

@@ -1,10 +1,10 @@
 name: Container image
 
-# Build the multi-architecture image for every change. Pull requests build only; pushes to dev/main also publish
+# Build the multi-architecture image for every change. Pull requests build only; pushes to main also publish
 # ghcr.io/<repo>:<branch> and :sha-<short> for edge testing. Tagged releases are published by release.yml.
 on:
   push:
-    branches: [dev, main]
+    branches: [main]
   pull_request:
 
 permissions:
