@@ -17,7 +17,7 @@ Open work, roughly in priority order. Tick items off (or delete them) as they la
 ## Compose and install
 
 - [x] **Fix the SMB container healthcheck** in `docker-compose.split.yml`. It inherits the image check, which probes port 16001 and so always reports `unhealthy`. (Now probes its own 445 listener; `tftp` likewise stopped passing on the pxe container's published port and checks the dnsmasq process. `test_every_split_service_healthchecks_its_own_protocol` guards both.)
-- [ ] Make the GHCR image publicly pullable. `release.yml` already pushes `ghcr.io/daniellog/ollypxe` and `docker-compose.yml` already pulls it, so only the package visibility is unverified: an anonymous manifest request returns `DENIED`. (`docker-compose.split.yml` keeps `build:` on purpose; the vmtest overlay adds build args.)
+- [x] Make the GHCR image publicly pullable. `release.yml` already pushes `ghcr.io/daniellog/ollypxe` and `docker-compose.yml` already pulls it, so only the package visibility was unverified: an anonymous manifest request now returns `200`. (`docker-compose.split.yml` keeps `build:` on purpose; the vmtest overlay adds build args.)
 - [ ] Try the Unraid template and the Portainer stack on real systems; both are untested.
 - [ ] Add a VM-enabled variant of the Unraid and Proxmox LXC guides (`/dev/kvm` passthrough, `OLLY_PXE_VM_DIR`).
 
