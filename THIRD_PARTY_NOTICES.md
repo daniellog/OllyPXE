@@ -24,7 +24,7 @@ proprietary software is required to build, run or test OllyPXE.
 
 | File | Component | License | Notes |
 | :--- | :--- | :--- | :--- |
-| `assets/grub.efi` | GNU GRUB 2.12 (build `2.12-9+pmx2`, Proxmox's packaging of Debian's GRUB) | GPL-3.0-or-later | A binary. The corresponding source is available from the GRUB project (<https://www.gnu.org/software/grub/>, <https://git.savannah.gnu.org/git/grub.git>) and from Proxmox (<https://git.proxmox.com/?p=grub.git>), tag/version `2.12-9+pmx2`. Used only for the optional UEFI archiso loopback entry. |
+| `assets/grub.efi` | GNU GRUB 2.12 (build `2.12-9+pmx2`, Proxmox's packaging of Debian's GRUB) | GPL-3.0-or-later | A binary. Corresponding source: GRUB upstream (<https://ftp.gnu.org/gnu/grub/>, `grub-2.12` tarball) with the Debian/Proxmox packaging and patches applied (Proxmox GRUB repository, <https://git.proxmox.com/?p=grub.git>, tag `2.12-9+pmx2`; Debian packaging at <https://salsa.debian.org/grub-team/grub>). The maintainer will also supply the exact corresponding source for this build on request. Used only for the optional UEFI archiso loopback entry. |
 | `ipxe/patches/ipxe-fbcon-scale.patch` | Patch to iPXE `src/core/fbcon.c` | GPL-2.0-or-later with the UBDL exception (derivative of iPXE) | Applied to iPXE at build time; not covered by OllyPXE's own license. |
 | `ipxe/embed.ipxe` | Script embedded into iPXE builds | OllyPXE's license | Original, three lines. |
 
