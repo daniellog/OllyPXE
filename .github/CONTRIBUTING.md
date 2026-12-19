@@ -25,6 +25,10 @@ Work on a topic branch and open a pull request against `main`. Keep commits focu
 docs in the same change as the code, and describe anything you could not test (Unraid, Portainer, a real Proxmox
 host, real-LAN proxy DHCP).
 
+`main` requires the pull request checks to pass. Each job runs only when the pull request touches the files it
+covers: the unit tests, secret scan and code scanning always run; the QEMU boot, container image, Python lint
+and installer jobs run when the code, boot files, packaging or image inputs change.
+
 ## AI-assisted contributions
 
 Parts of OllyPXE were developed with the help of large language models (LLMs). Pull requests produced or
