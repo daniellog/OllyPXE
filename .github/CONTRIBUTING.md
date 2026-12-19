@@ -17,7 +17,7 @@ See [AGENTS.md](../AGENTS.md) for layout, engineering directives and the test wo
 
 ```bash
 python3 -m unittest discover -s tests -v
-python3 -m unittest discover -s tests -v   # with OLLY_PXE_E2E=1 for real QEMU boots (see tests/README.md)
+OLLY_PXE_E2E=1 python3 -m unittest tests.e2e.test_qemu_boot -v   # real QEMU boots (see tests/README.md)
 python3 scripts/update_toc.py              # after editing any Markdown heading
 ```
 
