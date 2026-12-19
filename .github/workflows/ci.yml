@@ -40,7 +40,7 @@ jobs:
       - name: Use KVM when the runner offers it
         run: if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
       - name: Cache iPXE build and the guest kernel
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             build/e2e
