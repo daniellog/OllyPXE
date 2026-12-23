@@ -55,7 +55,7 @@ jobs:
 
       - name: Build and push the multi-architecture image
         id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -76,7 +76,7 @@ jobs:
           push-to-registry: true
 
       - name: Build the amd64 image locally to collect the boot files
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
